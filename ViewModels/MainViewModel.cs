@@ -20,6 +20,7 @@ namespace ShiJing.ViewModels
             {
                 new NavigationItem("首页", NavigationSection.Main, SegoeFluentIcons.Home, new HomePage()),
                 new NavigationItem("视频", NavigationSection.Main, FluentSystemIcons.ResizeVideo_24_Filled, new Video()),
+                new NavigationItem("分类", NavigationSection.Main, FluentSystemIcons.TagMultiple_24_Filled, new Category()),
                 new NavigationItem("设置", NavigationSection.Footer, FluentSystemIcons.Settings_48_Regular, new ShiJing.Views.SubPages.TopModules.Settings()),
                 new NavigationItem("关于", NavigationSection.Footer, SegoeFluentIcons.Info, new About()),
             };

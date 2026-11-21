@@ -1,4 +1,4 @@
-﻿<UserControl
+<UserControl
     x:Class="ShiJing.Views.SubPages.TopModules.Video"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -59,6 +59,51 @@
                 <segControl:SegmentedItem Title="按大小" IsSortable="True" />
                 <segControl:SegmentedItem Title="按时长" IsSortable="True" />
             </segControl:SegmentedControl>
+
+            <!--  视频卡片网格：每一项就是一个 VideoCardControl  -->
+            <Grid Grid.Row="1" Margin="0,14,0,0">
+                <ScrollViewer
+                    HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Videos}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <controls:VideoCardControl
+                                    Width="248"
+                                    Margin="0,0,14,14"
+                                    OpenFolderCommand="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    OpenVideoCommand="{Binding DataContext.PlayVideoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    RemoveCommand="{Binding DataContext.RemoveVideoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    ThumbnailHeight="136"
+                                    Video="{Binding}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <TextBlock
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    FontSize="13"
+                    Foreground="#94A3B8"
+                    Text="点击「打开文件夹」加载本地视频">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Videos.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
         </Grid>
     </Grid>
 </UserControl>
