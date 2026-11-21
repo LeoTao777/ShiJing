@@ -17,7 +17,6 @@
     <Grid>
         <ui:ScrollViewerEx
             Grid.Row="1"
-            Padding="59,0,59,0"
             ui:FocusVisualHelper.UseSystemFocusVisuals="False"
             IsTabStop="False"
             VerticalScrollBarVisibility="Auto">

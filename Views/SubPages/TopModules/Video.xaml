@@ -20,10 +20,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel
-            Grid.Row="0"
-            Margin="59,10,50,0"
-            Orientation="Horizontal">
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
             <ui:AutoSuggestBox
                 Grid.Row="0"
                 Width="300"

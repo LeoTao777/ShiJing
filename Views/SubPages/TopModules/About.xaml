@@ -12,7 +12,6 @@
     <Grid>
 
         <ui:SettingsExpander
-            Margin="59,10,59,0"
             VerticalAlignment="Top"
             Description="LeoTao777 All right reserved!"
             Header="ShiJing"
