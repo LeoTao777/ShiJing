@@ -45,7 +45,7 @@
                 <!--  内容区背景（已有）  -->
                 <!--<SolidColorBrush x:Key="{x:Static ui:ThemeKeys.NavigationViewContentBackgroundKey}" Color="Transparent" />-->
                 <SolidColorBrush x:Key="{x:Static ui:ThemeKeys.ExpanderHeaderBorderBrushKey}" Color="Transparent" />
-                <Thickness x:Key="NavigationViewHeaderMargin">10,0,10,0</Thickness>
+                <Thickness x:Key="NavigationViewHeaderMargin">20,0,20,0</Thickness>
                 <Thickness x:Key="NavigationViewContentGridBorderThickness">0,0,0,0</Thickness>
             </FrameworkElement.Resources>
             <ui:NavigationView.MenuItemTemplate>

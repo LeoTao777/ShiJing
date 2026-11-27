@@ -14,7 +14,7 @@
     d:DesignHeight="450"
     d:DesignWidth="800"
     mc:Ignorable="d">
-    <Grid>
+    <Grid Margin="20,20,0,0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -42,7 +42,7 @@
                 Content="打开文件夹" />
         </StackPanel>
 
-        <Grid Grid.Row="1" Margin="59,10,50,0">
+        <Grid Grid.Row="1" Margin="0,14,0,0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -62,9 +62,7 @@
 
             <!--  视频卡片网格：每一项就是一个 VideoCardControl  -->
             <Grid Grid.Row="1" Margin="0,14,0,0">
-                <ScrollViewer
-                    HorizontalScrollBarVisibility="Disabled"
-                    VerticalScrollBarVisibility="Auto">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                     <ItemsControl ItemsSource="{Binding Videos}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
