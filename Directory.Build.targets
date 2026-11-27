@@ -2,8 +2,9 @@
 
   <!--
     仅保留最新一次构建产物：
-    1. CleanArtifactBinBeforeBuild：每次构建前清空 bin 输出目录（含上次遗留的 WPF
-       临时目录 *_wpftmp），确保 .artifact 内不累积旧产物。
+    1. CleanArtifactBinBeforeBuild：每次构建前清空 bin 输出目录里的文件，
+       确保 .artifacts 内不累积旧产物（目录本身保留复用，避免 Windows 上删不掉目录
+       时报 MSB3231 中断构建）。WPF 临时目录 *_wpftmp 由第 2 个目标单独清理。
     2. RemoveWpfTempProjectDir：WPF 在 Compile 阶段会生成一个临时的 *_wpftmp 子项目，
        并在 $(BaseOutputPath) 的同级目录下创建其输出目录（最终为空）。官方的
        CleanupTemporaryTargetAssembly 仅删除临时程序集文件，不删除该空目录。
@@ -16,7 +17,12 @@
       <_ArtifactBinFiles Include="$(BaseOutputPath)**\*" />
     </ItemGroup>
     <Delete Files="@(_ArtifactBinFiles)" />
-    <RemoveDir Directories="$(BaseOutputPath)" />
+    <!--
+      这里不再 RemoveDir：Windows 不允许删除被其它进程持有句柄或作为当前工作目录的目录
+      （VS 调试宿主 / XAML 设计器的文件监视器、MSBuild 节点、资源管理器窗口、索引器等）。
+      清空文件已经达到「仅保留最新一次构建产物」的目的，空目录由下一次构建直接复用；
+      若强删目录，会在文件锁已解除的情况下仍报 MSB3231 并中断整个构建。
+    -->
     <Message Importance="high" Text="已清空上次构建产物：$(BaseOutputPath)" />
   </Target>
 
@@ -31,6 +37,37 @@
     </ItemGroup>
     <RemoveDir Directories="@(_WpfTempDirs)" Condition="'@(_WpfTempDirs)' != ''" />
     <Message Importance="high" Text="已清理 WPF 临时目录：@(_WpfTempDirs)" Condition="'@(_WpfTempDirs)' != ''" />
+  </Target>
+
+  <!--
+    FFmpeg 可执行文件（ffprobe 读时长 / ffmpeg 以后抓帧）：
+    1. 不入库：构建后从本机 FFmpegBinDir 复制到输出目录的 ffmpeg\ 下，随应用一起分发即可；
+       换机器或路径不同时用 dotnet build -p:FFmpegBinDir=<ffprobe.exe 所在目录> 覆盖。
+    2. 放在 AfterTargets="Build"：CleanArtifactBinBeforeBuild 会在构建前清空输出目录，
+       之前复制的文件必须重新生成。
+    3. LICENSE 一并带上（gyan.dev 构建里 LICENSE 位于 bin 的同级包目录中）。
+  -->
+  <PropertyGroup>
+    <FFmpegBinDir Condition="'$(FFmpegBinDir)' == ''">D:\ffmpeg\bin</FFmpegBinDir>
+  </PropertyGroup>
+
+  <Target Name="CopyFfmpegBinaries" AfterTargets="Build"
+          Condition="Exists('$(FFmpegBinDir)\ffprobe.exe')">
+    <ItemGroup>
+      <_FfmpegBinaries Include="$(FFmpegBinDir)\ffprobe.exe"
+                       Condition="Exists('$(FFmpegBinDir)\ffprobe.exe')" />
+      <_FfmpegBinaries Include="$(FFmpegBinDir)\ffmpeg.exe"
+                       Condition="Exists('$(FFmpegBinDir)\ffmpeg.exe')" />
+      <_FfmpegLicense Include="$(FFmpegBinDir)\LICENSE"
+                       Condition="Exists('$(FFmpegBinDir)\LICENSE')" />
+      <!-- gyan.dev 的 LICENSE 在 bin 的同级包目录里；不匹配时通配符为空，Copy 不会报错。 -->
+      <_FfmpegLicense Include="$(FFmpegBinDir)\..\*\LICENSE" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_FfmpegBinaries);@(_FfmpegLicense)"
+          DestinationFolder="$(TargetDir)ffmpeg\"
+          SkipUnchangedFiles="true" />
+    <Message Importance="high"
+             Text="已复制 FFmpeg 二进制到 $(TargetDir)ffmpeg\（来源：$(FFmpegBinDir)）" />
   </Target>
 
 </Project>

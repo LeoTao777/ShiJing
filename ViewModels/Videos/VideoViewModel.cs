@@ -6,7 +6,9 @@ using ShiJing.Services;
 using ShiJing.Utils.Logger;
 using ShiJing.Views.Controls.SegmentedControl;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -37,7 +39,11 @@ namespace ShiJing.ViewModels.Videos
         public string SelectedFilter
         {
             get => _selectedFilter;
-            set => SetProperty(ref _selectedFilter, value);
+            set
+            {
+                if (SetProperty(ref _selectedFilter, value))
+                    ApplySort();
+            }
         }
 
         private SegmentedSortDirection _sortDirection = SegmentedSortDirection.None;
@@ -49,7 +55,11 @@ namespace ShiJing.ViewModels.Videos
         public SegmentedSortDirection SortDirection
         {
             get => _sortDirection;
-            set => SetProperty(ref _sortDirection, value);
+            set
+            {
+                if (SetProperty(ref _sortDirection, value))
+                    ApplySort();
+            }
         }
 
         private int totalCount;
@@ -83,6 +93,68 @@ namespace ShiJing.ViewModels.Videos
             AppLogger.Info($"Search for {query}");
         }
 
+        /// <summary>
+        /// 按筛选栏的选中项与排序方向重排 Videos（原地 Move，避免重建卡片导致缩略图重新解码）。
+        /// 「按时长」依赖 ffprobe 填充的 Duration；未取到时长的项始终排在末尾。
+        /// </summary>
+        private void ApplySort()
+        {
+            if (Videos.Count == 0)
+                return;
+
+            var descending = SortDirection == SegmentedSortDirection.Descending;
+            IEnumerable<VideoItem> sorted;
+
+            if (SortDirection == SegmentedSortDirection.None)
+            {
+                // 全部 / 最近：默认按修改时间倒序，与扫描结果的顺序一致。
+                sorted = Videos.OrderByDescending(item => item.ModifiedTime);
+            }
+            else
+            {
+                switch (SelectedFilter)
+                {
+                    case "按大小":
+                        sorted = SortBy(Videos, item => item.FileSizeBytes, descending);
+                        break;
+                    case "按时长":
+                        var withDuration = Videos.Where(item => item.Duration.HasValue);
+                        sorted = SortBy(withDuration, item => item.Duration!.Value, descending)
+                            .Concat(Videos.Where(item => !item.Duration.HasValue)
+                                .OrderByDescending(item => item.ModifiedTime));
+                        break;
+                    case "按日期":
+                    case "最近":
+                    default:
+                        sorted = SortBy(Videos, item => item.ModifiedTime, descending);
+                        break;
+                }
+            }
+
+            Reorder(sorted.ToList());
+        }
+
+        private static IEnumerable<VideoItem> SortBy<T>(
+            IEnumerable<VideoItem> source,
+            Func<VideoItem, T> keySelector,
+            bool descending) where T : IComparable<T>
+            => descending
+                ? source.OrderByDescending(keySelector)
+                : source.OrderBy(keySelector);
+
+        private void Reorder(IReadOnlyList<VideoItem> target)
+        {
+            for (var index = 0; index < target.Count; index++)
+            {
+                if (ReferenceEquals(Videos[index], target[index]))
+                    continue;
+
+                var oldIndex = Videos.IndexOf(target[index]);
+                if (oldIndex >= 0)
+                    Videos.Move(oldIndex, index);
+            }
+        }
+
         private async void OnOpenFolder()
         {
             var dialog = new OpenFolderDialog
@@ -94,12 +166,13 @@ namespace ShiJing.ViewModels.Videos
 
             try
             {
-                // 扫描只读取文件基本信息并找出缩略图路径，图片解码由卡片按需在后台完成。
+                // 扫描读取文件基本信息、ffprobe 时长与缩略图路径；图片解码由卡片按需在后台完成。
                 var items = await _videoFileService.ScanFolderAsync(dialog.FolderName);
                 Videos.Clear();
                 foreach (var item in items)
                     Videos.Add(item);
 
+                ApplySort();
                 TotalCount = Videos.Count;
                 AppLogger.Info($"已加载 {Videos.Count} 个视频：{dialog.FolderName}");
             }

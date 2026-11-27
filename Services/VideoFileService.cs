@@ -12,12 +12,18 @@ using ShiJing.Utils.Logger;
 namespace ShiJing.Services
 {
     /// <summary>
-    /// 视频文件服务：扫描文件夹、读取视频基本信息、在后台线程加载 / 解码缩略图。
+    /// 视频文件服务：扫描文件夹、读取视频基本信息与时长、在后台线程加载 / 解码缩略图。
+    /// 时长通过随应用分发的 ffprobe.exe 读取（见 FFprobeService）；未部署或读取失败时保持 --:--。
     /// 缩略图来自本地图片（帧截图或配套封面）；从视频流抓帧需要额外接入 FFmpeg / MediaFoundation，
     /// 抓取后把图片路径写入 VideoItem.ThumbnailPath 即可，本服务的其余部分无需改动。
     /// </summary>
     public class VideoFileService
     {
+        /// <summary>批量读取时长时的最大并发 ffprobe 进程数，避免一次拉起几百个进程。</summary>
+        private const int DurationProbeConcurrency = 4;
+
+        private readonly FFprobeService _ffprobe = new();
+
         /// <summary>支持的视频格式。</summary>
         public static readonly string[] SupportedExtensions =
         {
@@ -39,8 +45,8 @@ namespace ShiJing.Services
         public string? ThumbnailDirectory { get; set; }
 
         /// <summary>
-        /// 扫描文件夹，按修改时间倒序返回视频项。只查找缩略图文件路径，不做图片解码，
-        /// 解码交给 VideoCardControl 按需在后台线程完成。
+        /// 扫描文件夹，按修改时间倒序返回视频项：读取文件基本信息 + ffprobe 时长 + 缩略图路径。
+        /// 时长在返回给 UI 之前已填好（不需要事后异步回填），图片解码交给 VideoCardControl 按需在后台完成。
         /// </summary>
         public async Task<IReadOnlyList<VideoItem>> ScanFolderAsync(
             string folder,
@@ -50,9 +56,9 @@ namespace ShiJing.Services
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return Array.Empty<VideoItem>();
 
-            return await Task.Run(() =>
+            var items = await Task.Run(() =>
             {
-                var items = new List<VideoItem>();
+                var result = new List<VideoItem>();
                 var option = includeSubdirectories
                     ? SearchOption.AllDirectories
                     : SearchOption.TopDirectoryOnly;
@@ -67,7 +73,7 @@ namespace ShiJing.Services
 
                         var item = VideoItem.FromFile(path);
                         item.ThumbnailPath = FindThumbnailPath(item);
-                        items.Add(item);
+                        result.Add(item);
                     }
                 }
                 catch (Exception ex)
@@ -75,10 +81,51 @@ namespace ShiJing.Services
                     AppLogger.Warning($"扫描视频文件夹中断：{folder}，{ex.Message}");
                 }
 
-                return (IReadOnlyList<VideoItem>)items
-                    .OrderByDescending(item => item.ModifiedTime)
-                    .ToList();
+                return (IReadOnlyList<VideoItem>)result;
             }, cancellationToken).ConfigureAwait(false);
+
+            // 时长读取放在文件枚举之后：限流并发调用 ffprobe，单个文件失败不影响其它项。
+            await FillDurationsAsync(items, cancellationToken).ConfigureAwait(false);
+
+            return items
+                .OrderByDescending(item => item.ModifiedTime)
+                .ToList();
+        }
+
+        /// <summary>
+        /// 限流并发调用 ffprobe 补齐时长；只记一条汇总日志，避免每个文件刷屏。
+        /// ffprobe 未部署时直接跳过，Duration 保持 null（卡片显示 --:--）。
+        /// </summary>
+        private async Task FillDurationsAsync(
+            IReadOnlyList<VideoItem> items,
+            CancellationToken cancellationToken)
+        {
+            if (items.Count == 0 || !_ffprobe.IsAvailable)
+                return;
+
+            using var semaphore = new SemaphoreSlim(DurationProbeConcurrency);
+            var tasks = items.Select(async item =>
+            {
+                await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    item.Duration = await _ffprobe
+                        .ReadDurationAsync(item.FilePath, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    semaphore.Release();
+                }
+            });
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+
+            var readCount = items.Count(item => item.Duration.HasValue);
+            if (readCount == items.Count)
+                AppLogger.Info($"已读取 {readCount} 个视频的时长");
+            else
+                AppLogger.Warning($"视频时长读取：成功 {readCount}/{items.Count}，未取到的显示 --:--");
         }
 
         /// <summary>
@@ -94,6 +141,10 @@ namespace ShiJing.Services
                 throw new ArgumentException("视频路径不能为空", nameof(filePath));
 
             var item = VideoItem.FromFile(filePath);
+            item.Duration = await _ffprobe
+                .ReadDurationAsync(filePath, cancellationToken)
+                .ConfigureAwait(false);
+
             var path = string.IsNullOrWhiteSpace(thumbnailPath)
                 ? FindThumbnailPath(item)
                 : thumbnailPath;
