@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using ShiJing.Model.Categories;
 using ShiJing.Model.Video;
 using ShiJing.Services;
 using ShiJing.Utils.Logger;
@@ -32,6 +37,10 @@ namespace ShiJing.Views.Controls
         private VideoItem? _loadedVideo;
         private int _loadVersion;
         private int _thumbnailVersion;
+        private INotifyCollectionChanged? _categoryOptionsSource;
+
+        /// <summary>分类分配浮层的数据源：分类定义 + 当前视频是否已分配。</summary>
+        public ObservableCollection<CategoryPickOption> CategoryPickOptions { get; } = new();
 
         private static Brush CreateFrozenBrush(byte r, byte g, byte b)
         {
@@ -43,6 +52,13 @@ namespace ShiJing.Views.Controls
         public VideoCardControl()
         {
             InitializeComponent();
+
+            // 浮层内容不在主视觉树中，直接绑定集合实例，避免 Popup 内的 ElementName 绑定失效。
+            CategoryOptionsList.ItemsSource = CategoryPickOptions;
+
+            // 卡片被移出可视树时解除对“分类集合”的订阅，避免长期持有已删除的卡片。
+            Loaded += VideoCard_Loaded;
+            Unloaded += VideoCard_Unloaded;
 
             // 设计器里放一份示例数据，便于直接预览卡片外观（运行时不会执行）。
             if (DesignerProperties.GetIsInDesignMode(this))
@@ -198,6 +214,33 @@ namespace ShiJing.Views.Controls
             DependencyProperty.Register(nameof(OpenVideoCommand), typeof(ICommand), typeof(VideoCardControl),
                 new PropertyMetadata(null));
 
+        /// <summary>
+        /// 可分配的全部分类（来自视频页 ViewModel 的 Categories 集合）。
+        /// 集合变化时卡片会自动刷新分类浮层。
+        /// </summary>
+        public IEnumerable<VideoCategory>? CategoryOptions
+        {
+            get => (IEnumerable<VideoCategory>?)GetValue(CategoryOptionsProperty);
+            set => SetValue(CategoryOptionsProperty, value);
+        }
+
+        public static readonly DependencyProperty CategoryOptionsProperty =
+            DependencyProperty.Register(nameof(CategoryOptions), typeof(IEnumerable<VideoCategory>),
+                typeof(VideoCardControl), new PropertyMetadata(null, OnCategoryOptionsChanged));
+
+        /// <summary>
+        /// 分配 / 取消分配分类命令；参数为 <see cref="CategoryAssignmentRequest"/>。
+        /// </summary>
+        public ICommand? ToggleCategoryCommand
+        {
+            get => (ICommand?)GetValue(ToggleCategoryCommandProperty);
+            set => SetValue(ToggleCategoryCommandProperty, value);
+        }
+
+        public static readonly DependencyProperty ToggleCategoryCommandProperty =
+            DependencyProperty.Register(nameof(ToggleCategoryCommand), typeof(ICommand),
+                typeof(VideoCardControl), new PropertyMetadata(null));
+
         // ==================== 内部展示用属性（XAML 绑定目标） ====================
 
         /// <summary>实际展示的数据项，通常由 Video 或 VideoPath 计算得到，外部无需设置。</summary>
@@ -241,7 +284,47 @@ namespace ShiJing.Views.Controls
             card.RefreshDisplayVideo();
             card.RefreshTags();
             card.RefreshThumbnail();
+            card.RefreshCategoryOptions();
         }
+
+        private static void OnCategoryOptionsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            var card = (VideoCardControl)d;
+            card.DetachCategoryOptions();
+            if (card.IsLoaded)
+                card.AttachCategoryOptions(e.NewValue);
+
+            card.RefreshCategoryOptions();
+        }
+
+        private void VideoCard_Loaded(object sender, RoutedEventArgs e)
+        {
+            AttachCategoryOptions(CategoryOptions);
+            RefreshCategoryOptions();
+        }
+
+        private void VideoCard_Unloaded(object sender, RoutedEventArgs e) => DetachCategoryOptions();
+
+        private void AttachCategoryOptions(object? value)
+        {
+            if (value is not INotifyCollectionChanged collection || ReferenceEquals(collection, _categoryOptionsSource))
+                return;
+
+            _categoryOptionsSource = collection;
+            collection.CollectionChanged += OnCategoryOptionsCollectionChanged;
+        }
+
+        private void DetachCategoryOptions()
+        {
+            if (_categoryOptionsSource is null)
+                return;
+
+            _categoryOptionsSource.CollectionChanged -= OnCategoryOptionsCollectionChanged;
+            _categoryOptionsSource = null;
+        }
+
+        private void OnCategoryOptionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+            RefreshCategoryOptions();
 
         private static void OnVideoPathChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
             ((VideoCardControl)d).LoadVideoAsync(e.NewValue as string);
@@ -261,6 +344,108 @@ namespace ShiJing.Views.Controls
         {
             IEnumerable<string>? tags = Tags ?? DisplayVideo?.Tags;
             SetCurrentValue(DisplayTagsProperty, tags);
+        }
+
+        /// <summary>
+        /// 根据分类定义集合与当前视频已分配分类，重建浮层的树形选项。
+        /// 每次打开浮层也会调用，确保分类页刚做的修改即时生效；已有的展开 / 收起状态会保留。
+        /// </summary>
+        private void RefreshCategoryOptions()
+        {
+            var expandedIds = new HashSet<long>();
+            CollectExpandedState(CategoryPickOptions, expandedIds);
+            var expandAll = CategoryPickOptions.Count == 0;
+
+            CategoryPickOptions.Clear();
+
+            var video = DisplayVideo;
+            if (video is null)
+                return;
+
+            var assignedIds = video.Categories
+                .Select(category => category.Id)
+                .ToHashSet();
+
+            var categories = CategoryOptions?
+                .GroupBy(category => category.Id)
+                .Select(group => group.First())
+                .ToList()
+                ?? new List<VideoCategory>();
+
+            if (categories.Count == 0)
+                return;
+
+            var byId = categories.ToDictionary(category => category.Id);
+            var visited = new HashSet<long>();
+
+            var roots = OrderCategories(categories)
+                .Where(category => category.ParentId is null || !byId.ContainsKey(category.ParentId.Value))
+                .ToList();
+
+            foreach (var root in roots)
+            {
+                if (!visited.Contains(root.Id))
+                {
+                    CategoryPickOptions.Add(BuildCategoryPickOption(
+                        root, categories, assignedIds, expandedIds, expandAll, visited));
+                }
+            }
+
+            // 父子成环等异常数据兜底：把未访问到的分类作为根节点展示。
+            foreach (var orphan in OrderCategories(categories).Where(category => !visited.Contains(category.Id)))
+            {
+                CategoryPickOptions.Add(BuildCategoryPickOption(
+                    orphan, categories, assignedIds, expandedIds, expandAll, visited));
+            }
+        }
+
+        private static CategoryPickOption BuildCategoryPickOption(
+            VideoCategory category,
+            IReadOnlyList<VideoCategory> allCategories,
+            HashSet<long> assignedIds,
+            HashSet<long> expandedIds,
+            bool expandAll,
+            HashSet<long> visited)
+        {
+            var option = new CategoryPickOption(category, assignedIds.Contains(category.Id))
+            {
+                IsExpanded = expandAll || expandedIds.Contains(category.Id),
+            };
+
+            if (!visited.Add(category.Id))
+                return option;
+
+            foreach (var child in OrderCategories(allCategories.Where(child => child.ParentId == category.Id)))
+            {
+                if (visited.Contains(child.Id))
+                    continue;
+
+                option.Children.Add(BuildCategoryPickOption(
+                    child, allCategories, assignedIds, expandedIds, expandAll, visited));
+            }
+
+            return option;
+        }
+
+        private static IEnumerable<VideoCategory> OrderCategories(IEnumerable<VideoCategory> categories) =>
+            categories
+                .OrderBy(category => string.IsNullOrEmpty(category.SortPath) ? "~" : category.SortPath,
+                    StringComparer.Ordinal)
+                .ThenBy(category => category.Level)
+                .ThenBy(category => category.SortOrder)
+                .ThenBy(category => category.Name, StringComparer.OrdinalIgnoreCase);
+
+        private static void CollectExpandedState(
+            IEnumerable<CategoryPickOption> options,
+            ISet<long> expandedIds)
+        {
+            foreach (var option in options)
+            {
+                if (option.IsExpanded)
+                    expandedIds.Add(option.Category.Id);
+
+                CollectExpandedState(option.Children, expandedIds);
+            }
         }
 
         private async void LoadVideoAsync(string? path)
@@ -343,6 +528,27 @@ namespace ShiJing.Views.Controls
         }
 
         // ==================== 内部交互（code-behind 处理，不建内部 ViewModel） ====================
+
+        private void CategoryButton_Click(object sender, RoutedEventArgs e)
+        {
+            // 打开前刷新，分类页的新增 / 改名 / 删除无需重启即可反映到浮层。
+            RefreshCategoryOptions();
+        }
+
+        private void CategoryOption_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button { Tag: CategoryPickOption option } || DisplayVideo is not { } video)
+                return;
+
+            var request = new CategoryAssignmentRequest(video, option.Category, !option.IsAssigned);
+            if (ToggleCategoryCommand?.CanExecute(request) != true)
+                return;
+
+            ToggleCategoryCommand.Execute(request);
+
+            // 命令执行后以视频项的真实状态为准；不重建树，保持浮层展开状态。
+            option.IsAssigned = video.HasCategory(option.Category.Id);
+        }
 
         private void MoreButton_Click(object sender, RoutedEventArgs e)
         {

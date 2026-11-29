@@ -48,28 +48,32 @@ ShiJing/
 ├── MainWindow.xaml.cs          # 主窗口代码后置
 ├── AssemblyInfo.cs             # 程序集信息（ThemeInfo 配置）
 ├── CLAUDE.md                   # AI 编程助手指引
-├── doc/                        # 开发文档
-│   └── 01-日志系统开发文档.md   # 日志模块设计与开发说明
+├── docs/                       # 开发文档
+│   ├── 01-日志系统开发文档.md   # 日志模块设计与开发说明
+│   └── 03-分类模块使用说明.md   # 分类模块、SQLite 表结构与交互说明
+├── Model/
+│   ├── Categories/             # 分类模型、筛选选项、卡片分配请求
+│   ├── Settings/               # 设置模型
+│   └── Video/                  # 视频卡片模型 VideoItem
+├── Services/
+│   ├── Categories/             # 分类 SQLite 仓储与 CategoryService 单例
+│   ├── FFprobeService.cs       # 调用 ffprobe 读取视频时长
+│   └── VideoFileService.cs     # 扫描文件夹、加载缩略图
+├── ViewModels/
+│   ├── Categorys/              # 分类页 ViewModel
+│   ├── Settings/               # 设置页 ViewModel
+│   └── Videos/                 # 视频页 ViewModel（筛选 / 排序 / 分配分类）
+├── Views/                      # 主窗口、视频卡片、各子页面
 ├── Utils/
-│   └── Logger/                 # 日志模块（命名空间 ShiJing.Utils.Log）
-│       ├── LogLevel.cs         # 日志等级枚举（Trace~Fatal）
-│       ├── ILogger.cs          # 对外日志接口
-│       ├── Logger.cs           # ILogger 默认实现（internal）
-│       ├── LoggerService.cs    # 单例日志服务，管理配置/目标/分发
-│       ├── LoggerConfig.cs     # 日志配置 POCO + LogOutputTarget 枚举
-│       ├── LogEntry.cs         # 不可变日志记录模型 + Format()
-│       ├── LogTarget.cs        # 输出目标抽象基类
-│       ├── ConsoleLogTarget.cs # 控制台目标（按等级着色）
-│       ├── FileLogTarget.cs    # 文件目标（总文件 + 分等级文件）
-│       └── RollingFileWriter.cs# 单文件滚动写入器（internal）
-├── UnitTest/
-│   └── LoggerUnitTest/         # 日志模块单元测试（xUnit）
+│   ├── Converters/             # 分类颜色等值转换器
+│   ├── Logger/                 # Serilog 封装（AppLogger / LogConfig）
+│   └── Settings/               # settings.json 读写
 ├── .gitignore
 ├── README.md
 └── LICENSE
 ```
 
-当前进度：脚手架已完成，**日志模块已落地**（核心实现 + 单元测试齐全），其余业务功能（视频导入、播放、截图等）尚未开发。
+当前进度：脚手架、视频文件夹扫描与树形分类模块已落地。分类支持任意层级（一级 / 二级 / 三级……），分类定义与视频分类关系保存在本地 SQLite 数据库；视频页支持按分类筛选 / 排序，卡片右下角可分配分类。其余业务功能（视频播放器、帧截图等）尚未开发。
 
 ## 开发约定
 
@@ -81,7 +85,7 @@ ShiJing/
 
 ## 日志模块
 
-日志系统位于 `Utils/Logger/`（命名空间 `ShiJing.Utils.Log`），为自研轻量组件，详见 [`doc/01-日志系统开发文档.md`](doc/01-日志系统开发文档.md)。
+日志系统位于 `Utils/Logger/`（命名空间 `ShiJing.Utils.Log`），为自研轻量组件，详见 [`doc/01-日志系统开发文档.md`](docs/01-日志系统开发文档.md)。
 
 要点：
 
@@ -102,9 +106,23 @@ _log.Info("应用启动");
 _log.Error("处理失败", ex);
 ```
 
+## 分类模块
+
+分类模块详见 [`docs/03-分类模块使用说明.md`](docs/03-分类模块使用说明.md)。
+
+要点：
+
+- **数据库**：`%LOCALAPPDATA%\ShiJing\shijing.db`，应用启动时由 `CategoryService.Instance.Initialize()` 建库建表并迁移旧表结构。
+- **数据表**：`Categories`（分类定义，`ParentId` 指向父分类，层级不限；同父分类内按 `SortOrder` 排序）、`VideoCategories`（视频路径与分类多对多关联，删除分类时级联删除）。
+- **树结构**：`CategoryTreeBuilder` 将扁平分类构建成任意层级树，计算 `Level`、`Path`、`SortPath`、`DescendantCount`；分类页 TreeView 展示，选中节点查看层级详情。
+- **入口**：`CategoryService.Instance` 单例；`GetCategories()` / `GetTree()` / `GetAssignments()` 每次都直接查询数据库，不做进程内缓存。
+- **事件**：`CategoriesChanged`（分类定义变更）与 `VideoCategoriesChanged`（视频分配变更），分别驱动视频页筛选框与分类页数量刷新。
+- **界面**：分类页支持任意层级的新增 / 编辑 / 移动父分类 / 删除；视频页的分类筛选以树形浮层展示，选中节点即按该分类过滤；卡片右下角分类胶囊打开树形浮层，可多选分配。
+
 ## 待开发功能（基于项目定位）
 
-- [ ] 视频导入与本地库管理
+- [x] 视频导入与本地库管理（文件夹扫描）
+- [x] 分类定义、筛选与排序（SQLite 持久化）
 - [ ] 视频播放与逐帧浏览
 - [ ] 一键帧截图（快照）
 - [ ] 截图本地保存与目录组织

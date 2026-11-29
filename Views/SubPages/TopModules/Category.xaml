@@ -2,12 +2,394 @@
     x:Class="ShiJing.Views.SubPages.TopModules.Category"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:cat="clr-namespace:ShiJing.Model.Categories"
+    xmlns:conv="clr-namespace:ShiJing.Utils.Converters"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:local="clr-namespace:ShiJing.Views.SubPages.TopModules"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:ui="http://schemas.inkore.net/lib/ui/wpf/modern"
-    d:DesignHeight="450"
-    d:DesignWidth="800"
+    xmlns:vm="clr-namespace:ShiJing.ViewModels.Categorys"
+    d:DataContext="{d:DesignInstance Type=vm:CategoryViewModel}"
+    d:DesignHeight="650"
+    d:DesignWidth="1000"
+    Loaded="Category_Loaded"
     mc:Ignorable="d">
-    <Grid />
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:CategoryColorToBrushConverter x:Key="CategoryColorToBrush" />
+
+        <SolidColorBrush x:Key="CategoryForeground" Color="#1F2937" />
+        <SolidColorBrush x:Key="CategoryMutedForeground" Color="#94A3B8" />
+        <SolidColorBrush x:Key="CategoryCardBorder" Color="#E5EAF1" />
+        <SolidColorBrush x:Key="CategoryFieldBorder" Color="#DDE3EC" />
+
+        <Style x:Key="FieldLabelStyle" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource CategoryMutedForeground}" />
+        </Style>
+
+        <Style x:Key="EditorTextBoxStyle" TargetType="TextBox">
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="BorderBrush" Value="{StaticResource CategoryFieldBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Background" Value="White" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="20,20,20,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!--  ① 页面标题与操作  -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0">
+                <TextBlock
+                    FontSize="22"
+                    FontWeight="SemiBold"
+                    Foreground="{StaticResource CategoryForeground}"
+                    Text="分类管理" />
+            </StackPanel>
+
+            <StackPanel
+                Grid.Column="1"
+                VerticalAlignment="Center"
+                Orientation="Horizontal">
+                <Button
+                    Margin="0,0,8,0"
+                    Command="{Binding RefreshCommand}"
+                    Content="刷新" />
+                <Button
+                    Margin="0,0,8,0"
+                    Command="{Binding NewRootCategoryCommand}"
+                    Content="新增一级分类" />
+                <Button Command="{Binding NewChildCategoryCommand}" Content="新增子分类" />
+            </StackPanel>
+        </Grid>
+
+        <!--  ② 左侧分类树 + 右侧详情  -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="360" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border
+                Grid.Column="0"
+                Background="White"
+                BorderBrush="{StaticResource CategoryCardBorder}"
+                BorderThickness="1"
+                CornerRadius="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="16,14,16,8">
+                        <TextBlock
+                            FontSize="13"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource CategoryForeground}"
+                            Text="分类树" />
+                        <TextBlock
+                            HorizontalAlignment="Right"
+                            FontSize="11"
+                            Foreground="{StaticResource CategoryMutedForeground}"
+                            Text="点击节点查看层级详情" />
+                    </Grid>
+
+                    <TreeView
+                        Grid.Row="1"
+                        Margin="8,0,8,10"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ItemsSource="{Binding RootCategories}"
+                        ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto"
+                        SelectedItemChanged="CategoryTree_SelectedItemChanged">
+                        <TreeView.Resources>
+                            <!--  任意层级的分类节点：Children 递归绑定，数量不受限制  -->
+                            <HierarchicalDataTemplate DataType="{x:Type cat:VideoCategory}" ItemsSource="{Binding Children}">
+                                <Grid Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border
+                                        Width="4"
+                                        Height="24"
+                                        Margin="0,0,8,0"
+                                        VerticalAlignment="Center"
+                                        Background="{Binding Color, Converter={StaticResource CategoryColorToBrush}}"
+                                        CornerRadius="2" />
+
+                                    <TextBlock
+                                        Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding Name}"
+                                        TextTrimming="CharacterEllipsis"
+                                        ToolTip="{Binding Path}" />
+
+                                    <StackPanel
+                                        Grid.Column="2"
+                                        Margin="8,0,0,0"
+                                        VerticalAlignment="Center"
+                                        Orientation="Horizontal">
+                                        <TextBlock
+                                            Margin="0,0,8,0"
+                                            FontSize="11"
+                                            Foreground="{StaticResource CategoryMutedForeground}"
+                                            Text="{Binding VideoCountText}" />
+                                        <Border
+                                            Padding="7,2"
+                                            Background="#EEF2FF"
+                                            CornerRadius="8">
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="#4F46E5"
+                                                Text="{Binding LevelText}" />
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
+                            </HierarchicalDataTemplate>
+
+                            <Style TargetType="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                                <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                                <Setter Property="Padding" Value="4,3" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </TreeView.Resources>
+                    </TreeView>
+
+                    <TextBlock
+                        Grid.Row="1"
+                        Margin="24"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        Foreground="{StaticResource CategoryMutedForeground}"
+                        Text="还没有分类&#x0a;点击右上角「新增一级分类」开始"
+                        TextAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasCategories}" Value="False">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Border>
+
+            <Border
+                Grid.Column="1"
+                Margin="16,0,0,0"
+                Background="White"
+                BorderBrush="{StaticResource CategoryCardBorder}"
+                BorderThickness="1"
+                CornerRadius="12">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel
+                        MaxWidth="620"
+                        Margin="24,20,24,24"
+                        HorizontalAlignment="Left">
+                        <TextBlock
+                            FontSize="17"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource CategoryForeground}"
+                            Text="分类详情" />
+                        <TextBlock
+                            Margin="0,6,0,16"
+                            FontSize="12"
+                            Foreground="{StaticResource CategoryMutedForeground}"
+                            Text="层级由树结构自动计算；同一上级分类内按排序号升序排列。" />
+
+                        <!--  选中分类的层级信息  -->
+                        <Border
+                            Margin="0,0,0,18"
+                            Padding="16,14"
+                            Background="#F8FAFC"
+                            BorderBrush="#E9EEF5"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Row="0" Grid.Column="0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="当前分类路径" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        FontWeight="SemiBold"
+                                        Foreground="#2563EB"
+                                        Text="{Binding SelectedCategory.Path}"
+                                        TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    Grid.Row="0"
+                                    Grid.Column="1"
+                                    Margin="12,0,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="当前层级" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        FontWeight="SemiBold"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding SelectedCategory.LevelDescription}" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    Grid.Row="0"
+                                    Grid.Column="2"
+                                    Margin="12,0,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="上级分类" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding SelectedCategory.ParentName}"
+                                        TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    Grid.Row="1"
+                                    Grid.Column="0"
+                                    Margin="0,14,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="直接子分类" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding SelectedCategory.ChildCountText}" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    Grid.Row="1"
+                                    Grid.Column="1"
+                                    Margin="12,14,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="全部子孙分类" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding SelectedCategory.DescendantCountText}" />
+                                </StackPanel>
+
+                                <StackPanel
+                                    Grid.Row="1"
+                                    Grid.Column="2"
+                                    Margin="12,14,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="已分配视频" />
+                                    <TextBlock
+                                        FontSize="13"
+                                        Foreground="{StaticResource CategoryForeground}"
+                                        Text="{Binding SelectedCategory.VideoCountText}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel IsEnabled="{Binding IsEditing}">
+                            <TextBlock Style="{StaticResource FieldLabelStyle}" Text="分类名称" />
+                            <TextBox Style="{StaticResource EditorTextBoxStyle}" Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="150" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="上级分类（移动分类）" />
+                                    <ComboBox
+                                        DisplayMemberPath="Title"
+                                        ItemsSource="{Binding ParentOptions}"
+                                        SelectedItem="{Binding SelectedParentOption, Mode=TwoWay}" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Style="{StaticResource FieldLabelStyle}" Text="同一级内排序号" />
+                                    <TextBox
+                                        PreviewTextInput="NumberTextBox_PreviewTextInput"
+                                        Style="{StaticResource EditorTextBoxStyle}"
+                                        Text="{Binding EditSortOrder, UpdateSourceTrigger=LostFocus}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock
+                                Margin="0,14,0,6"
+                                Style="{StaticResource FieldLabelStyle}"
+                                Text="分类说明" />
+                            <TextBox
+                                Height="76"
+                                AcceptsReturn="True"
+                                Style="{StaticResource EditorTextBoxStyle}"
+                                Text="{Binding EditDescription, UpdateSourceTrigger=PropertyChanged}"
+                                TextWrapping="Wrap"
+                                VerticalScrollBarVisibility="Auto" />
+
+                            <TextBlock
+                                Margin="0,14,0,6"
+                                Style="{StaticResource FieldLabelStyle}"
+                                Text="标识色" />
+                            <ComboBox
+                                Width="220"
+                                HorizontalAlignment="Left"
+                                ItemsSource="{Binding CategoryColors}"
+                                SelectedItem="{Binding EditColor, Mode=TwoWay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border
+                                                Width="12"
+                                                Height="12"
+                                                Margin="0,0,8,0"
+                                                VerticalAlignment="Center"
+                                                Background="{Binding Converter={StaticResource CategoryColorToBrush}}"
+                                                CornerRadius="6" />
+                                            <TextBlock VerticalAlignment="Center" Text="{Binding}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Margin="0,20,0,0" Orientation="Horizontal">
+                            <Button
+                                MinWidth="88"
+                                Command="{Binding SaveCommand}"
+                                Content="保存" />
+                            <Button
+                                MinWidth="88"
+                                Margin="10,0,0,0"
+                                Command="{Binding DeleteCommand}"
+                                Content="删除" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
 </UserControl>

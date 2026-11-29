@@ -2,6 +2,7 @@
 using ShiJing.Utils.Settings;
 using System.Windows;
 using Serilog;
+using ShiJing.Services.Categories;
 namespace ShiJing
 {
     /// <summary>
@@ -16,6 +17,23 @@ namespace ShiJing
             var settings = SettingsManager.LoadOrCreate();
 
             LogConfig.Initialize();
+
+            // 分类数据保存在本地 SQLite 数据库（%LOCALAPPDATA%\ShiJing\shijing.db），
+            // 启动时确保数据库与表结构已创建，失败不阻断应用启动。
+            try
+            {
+                CategoryService.Instance.Initialize();
+                AppLogger.Info($"分类数据库：{CategoryService.Instance.DatabasePath}");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("初始化分类数据库失败", ex);
+                MessageBox.Show(
+                    $"分类数据库初始化失败，分类功能可能不可用：{ex.Message}",
+                    "拾镜",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
 
             AppLogger.Info("应用启动");
 

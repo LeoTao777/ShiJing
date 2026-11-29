@@ -1,8 +1,10 @@
 using Microsoft.Win32;
 using Prism.Commands;
 using Prism.Mvvm;
+using ShiJing.Model.Categories;
 using ShiJing.Model.Video;
 using ShiJing.Services;
+using ShiJing.Services.Categories;
 using ShiJing.Utils.Logger;
 using ShiJing.Views.Controls.SegmentedControl;
 using System;
@@ -15,12 +17,32 @@ using System.Windows;
 
 namespace ShiJing.ViewModels.Videos
 {
+    /// <summary>
+    /// 视频页 ViewModel：扫描文件夹、按分类树 / 关键字筛选、按日期 / 大小 / 时长排序，
+    /// 以及卡片右下角的分类分配。
+    /// </summary>
     public class VideoViewModel : BindableBase
     {
         private readonly VideoFileService _videoFileService = new();
+        private readonly CategoryService _categoryService = CategoryService.Instance;
 
-        /// <summary>当前文件夹中的视频，供卡片列表绑定。</summary>
+        /// <summary>当前文件夹中的全部视频（未过滤），分类筛选只作用于展示集合。</summary>
+        private readonly List<VideoItem> _allVideos = new();
+
+        /// <summary>分类主键 → 分类实例，用于把数据库中的分配关系映射为 VideoItem.Categories。</summary>
+        private readonly Dictionary<long, VideoCategory> _categoryMap = new();
+
+        /// <summary>重建筛选下拉框时抑制联动刷新，避免重复计算。</summary>
+        private bool _suppressFilterApply;
+
+        /// <summary>当前文件夹中的视频（已按筛选 / 排序处理），供卡片列表绑定。</summary>
         public ObservableCollection<VideoItem> Videos { get; } = new();
+
+        /// <summary>数据库中的全部分类，供卡片分配浮层使用。</summary>
+        public ObservableCollection<VideoCategory> Categories { get; } = new();
+
+        /// <summary>分类筛选浮层的树根：全部分类 / 未分类 / 各一级分类。</summary>
+        public ObservableCollection<CategoryFilterNode> CategoryFilterRoots { get; } = new();
 
         public VideoViewModel()
         {
@@ -29,6 +51,13 @@ namespace ShiJing.ViewModels.Videos
             OpenItemFolderCommand = new DelegateCommand<VideoItem>(OnOpenItemFolder);
             RemoveVideoCommand = new DelegateCommand<VideoItem>(OnRemoveVideo);
             PlayVideoCommand = new DelegateCommand<VideoItem>(OnPlayVideo);
+            ToggleCategoryCommand = new DelegateCommand<CategoryAssignmentRequest>(OnToggleCategory);
+
+            // 分类页新增 / 修改 / 删除分类后，这里同步筛选下拉框与卡片分类。
+            _categoryService.CategoriesChanged += OnCategoriesChanged;
+
+            // 每次进入应用时从数据库读取分类（不依赖进程内缓存）。
+            LoadCategories();
         }
 
         private string _selectedFilter = "全部";
@@ -42,7 +71,7 @@ namespace ShiJing.ViewModels.Videos
             set
             {
                 if (SetProperty(ref _selectedFilter, value))
-                    ApplySort();
+                    ApplyView();
             }
         }
 
@@ -58,8 +87,54 @@ namespace ShiJing.ViewModels.Videos
             set
             {
                 if (SetProperty(ref _sortDirection, value))
-                    ApplySort();
+                    ApplyView();
             }
+        }
+
+        private string _searchText = string.Empty;
+
+        /// <summary>搜索关键字，同时匹配文件名与已分配的分类名称。</summary>
+        public string SearchText
+        {
+            get => _searchText;
+            set
+            {
+                if (SetProperty(ref _searchText, value))
+                    ApplyView();
+            }
+        }
+
+        private CategoryFilterOption _selectedCategoryFilter = CategoryFilterOption.All;
+
+        /// <summary>当前分类筛选选项（全部 / 未分类 / 具体分类）。</summary>
+        public CategoryFilterOption SelectedCategoryFilter
+        {
+            get => _selectedCategoryFilter;
+            set
+            {
+                if (!SetProperty(ref _selectedCategoryFilter, value))
+                    return;
+
+                MarkCategoryFilterSelection();
+                RaisePropertyChanged(nameof(CategoryFilterSummary));
+
+                if (!_suppressFilterApply)
+                    ApplyView();
+            }
+        }
+
+        /// <summary>筛选按钮上显示的当前分类筛选条件。</summary>
+        public string CategoryFilterSummary => SelectedCategoryFilter.IsUnassigned
+            ? "未分类"
+            : SelectedCategoryFilter.Category is { } category
+                ? category.CompactPath
+                : "全部分类";
+
+        /// <summary>由筛选浮层点击树节点时调用。</summary>
+        public void SelectCategoryFilter(CategoryFilterNode node)
+        {
+            if (node is not null)
+                SelectedCategoryFilter = node.Option;
         }
 
         private int totalCount;
@@ -88,50 +163,201 @@ namespace ShiJing.ViewModels.Videos
         /// <summary>卡片菜单 / 双击缩略图：播放视频。</summary>
         public DelegateCommand<VideoItem> PlayVideoCommand { get; }
 
+        /// <summary>卡片右下角分类浮层：分配 / 取消分配分类。</summary>
+        public DelegateCommand<CategoryAssignmentRequest> ToggleCategoryCommand { get; }
+
         private void OnSearch(string query)
         {
-            AppLogger.Info($"Search for {query}");
+            SearchText = query ?? string.Empty;
         }
 
         /// <summary>
-        /// 按筛选栏的选中项与排序方向重排 Videos（原地 Move，避免重建卡片导致缩略图重新解码）。
-        /// 「按时长」依赖 ffprobe 填充的 Duration；未取到时长的项始终排在末尾。
+        /// 页面加载 / 重新进入时从数据库刷新分类与分配关系。
         /// </summary>
-        private void ApplySort()
+        public void Reload() => LoadCategories();
+
+        /// <summary>
+        /// 从数据库重新读取分类，重建分类筛选树，并同步所有已加载视频的分类。
+        /// 已选中的筛选项会按主键保留（分类改名 / 改层级后仍然选中同一分类）。
+        /// </summary>
+        private void LoadCategories()
         {
-            if (Videos.Count == 0)
+            try
+            {
+                var selectedId = _selectedCategoryFilter?.CategoryId;
+                var wasUnassigned = _selectedCategoryFilter?.IsUnassigned == true;
+
+                var tree = _categoryService.GetTree();
+
+                Categories.Clear();
+                _categoryMap.Clear();
+                foreach (var category in tree.Flattened)
+                {
+                    Categories.Add(category);
+                    _categoryMap[category.Id] = category;
+                }
+
+                _suppressFilterApply = true;
+                BuildCategoryFilterTree(tree.Roots);
+
+                var selectedOption = selectedId.HasValue
+                    ? FindCategoryFilterOption(node => node.Option.CategoryId == selectedId.Value)
+                    : null;
+                SelectedCategoryFilter = selectedOption
+                    ?? (wasUnassigned ? CategoryFilterOption.Unassigned : CategoryFilterOption.All);
+                _suppressFilterApply = false;
+
+                MarkCategoryFilterSelection();
+                ReloadAssignments();
+                ApplyView();
+            }
+            catch (Exception ex)
+            {
+                _suppressFilterApply = false;
+                AppLogger.Error("加载分类失败", ex);
+            }
+        }
+
+        /// <summary>构建「全部分类 / 未分类 / 分类树」的筛选浮层数据。</summary>
+        private void BuildCategoryFilterTree(IReadOnlyList<VideoCategory> roots)
+        {
+            CategoryFilterRoots.Clear();
+            CategoryFilterRoots.Add(new CategoryFilterNode(CategoryFilterOption.All));
+            CategoryFilterRoots.Add(new CategoryFilterNode(CategoryFilterOption.Unassigned));
+
+            foreach (var root in roots)
+                CategoryFilterRoots.Add(BuildCategoryFilterNode(root));
+        }
+
+        private static CategoryFilterNode BuildCategoryFilterNode(VideoCategory category)
+        {
+            var node = new CategoryFilterNode(CategoryFilterOption.FromCategory(category));
+            foreach (var child in category.Children)
+                node.Children.Add(BuildCategoryFilterNode(child));
+            return node;
+        }
+
+        private CategoryFilterOption? FindCategoryFilterOption(Func<CategoryFilterNode, bool> predicate)
+        {
+            foreach (var node in EnumerateCategoryFilterNodes(CategoryFilterRoots))
+            {
+                if (predicate(node))
+                    return node.Option;
+            }
+
+            return null;
+        }
+
+        private void MarkCategoryFilterSelection()
+        {
+            foreach (var node in EnumerateCategoryFilterNodes(CategoryFilterRoots))
+            {
+                node.IsSelected = node.Option.IsUnassigned == SelectedCategoryFilter.IsUnassigned
+                    && node.Option.CategoryId == SelectedCategoryFilter.CategoryId;
+            }
+        }
+
+        private static IEnumerable<CategoryFilterNode> EnumerateCategoryFilterNodes(
+            IEnumerable<CategoryFilterNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                yield return node;
+                foreach (var child in EnumerateCategoryFilterNodes(node.Children))
+                    yield return child;
+            }
+        }
+
+        /// <summary>把数据库中的视频分类关系填充到已加载的视频项。</summary>
+        private void ReloadAssignments()
+        {
+            if (_allVideos.Count == 0)
                 return;
 
-            var descending = SortDirection == SegmentedSortDirection.Descending;
-            IEnumerable<VideoItem> sorted;
+            try
+            {
+                var assignments = _categoryService.GetAssignments(
+                    _allVideos.Select(video => video.FilePath));
 
-            if (SortDirection == SegmentedSortDirection.None)
-            {
-                // 全部 / 最近：默认按修改时间倒序，与扫描结果的顺序一致。
-                sorted = Videos.OrderByDescending(item => item.ModifiedTime);
-            }
-            else
-            {
-                switch (SelectedFilter)
+                foreach (var video in _allVideos)
                 {
-                    case "按大小":
-                        sorted = SortBy(Videos, item => item.FileSizeBytes, descending);
-                        break;
-                    case "按时长":
-                        var withDuration = Videos.Where(item => item.Duration.HasValue);
-                        sorted = SortBy(withDuration, item => item.Duration!.Value, descending)
-                            .Concat(Videos.Where(item => !item.Duration.HasValue)
-                                .OrderByDescending(item => item.ModifiedTime));
-                        break;
-                    case "按日期":
-                    case "最近":
-                    default:
-                        sorted = SortBy(Videos, item => item.ModifiedTime, descending);
-                        break;
+                    if (!assignments.TryGetValue(video.FilePath, out var categoryIds))
+                    {
+                        video.SetCategories(Array.Empty<VideoCategory>());
+                        continue;
+                    }
+
+                    var categories = categoryIds
+                        .Select(id => _categoryMap.TryGetValue(id, out var category) ? category : null)
+                        .Where(category => category is not null)
+                        .Select(category => category!)
+                        .ToList();
+                    video.SetCategories(categories);
                 }
             }
+            catch (Exception ex)
+            {
+                AppLogger.Error("读取视频分类失败", ex);
+            }
+        }
 
-            Reorder(sorted.ToList());
+        /// <summary>
+        /// 按关键字与分类筛选，再按当前排序项排列，并增量同步到展示集合。
+        /// 尽量复用已有卡片对象，避免缩略图被反复解码。
+        /// </summary>
+        private void ApplyView()
+        {
+            IEnumerable<VideoItem> query = _allVideos;
+
+            var filter = SelectedCategoryFilter;
+            if (filter?.IsUnassigned == true)
+            {
+                query = query.Where(video => !video.HasCategories);
+            }
+            else if (filter?.Category is { } selectedCategory)
+            {
+                query = query.Where(video => video.HasCategory(selectedCategory.Id));
+            }
+
+            var keyword = SearchText?.Trim();
+            if (!string.IsNullOrWhiteSpace(keyword))
+            {
+                query = query.Where(video =>
+                    video.FileName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                    || video.Categories.Any(category =>
+                        category.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            var target = ApplySort(query).ToList();
+            SyncVisibleVideos(target);
+        }
+
+        /// <summary>按筛选栏的选中项与排序方向排序。</summary>
+        private IEnumerable<VideoItem> ApplySort(IEnumerable<VideoItem> source)
+        {
+            var descending = SortDirection == SegmentedSortDirection.Descending;
+
+            if (SortDirection == SegmentedSortDirection.None)
+                return source.OrderByDescending(item => item.ModifiedTime);
+
+            switch (SelectedFilter)
+            {
+                case "按大小":
+                    return SortBy(source, item => item.FileSizeBytes, descending);
+
+                case "按时长":
+                    return SortBy(
+                            source.Where(item => item.Duration.HasValue),
+                            item => item.Duration!.Value,
+                            descending)
+                        .Concat(source.Where(item => !item.Duration.HasValue)
+                            .OrderByDescending(item => item.ModifiedTime));
+
+                case "按日期":
+                case "最近":
+                default:
+                    return SortBy(source, item => item.ModifiedTime, descending);
+            }
         }
 
         private static IEnumerable<VideoItem> SortBy<T>(
@@ -142,16 +368,29 @@ namespace ShiJing.ViewModels.Videos
                 ? source.OrderByDescending(keySelector)
                 : source.OrderBy(keySelector);
 
-        private void Reorder(IReadOnlyList<VideoItem> target)
+        /// <summary>
+        /// 把展示集合同步为目标列表：先移除被过滤掉的项，再原地移动 / 插入，
+        /// 未变化的卡片实例保持不动，从而避免缩略图重新解码。
+        /// </summary>
+        private void SyncVisibleVideos(IReadOnlyList<VideoItem> target)
         {
+            for (var index = Videos.Count - 1; index >= 0; index--)
+            {
+                if (!target.Contains(Videos[index]))
+                    Videos.RemoveAt(index);
+            }
+
             for (var index = 0; index < target.Count; index++)
             {
-                if (ReferenceEquals(Videos[index], target[index]))
+                var item = target[index];
+                if (index < Videos.Count && ReferenceEquals(Videos[index], item))
                     continue;
 
-                var oldIndex = Videos.IndexOf(target[index]);
+                var oldIndex = Videos.IndexOf(item);
                 if (oldIndex >= 0)
                     Videos.Move(oldIndex, index);
+                else
+                    Videos.Insert(index, item);
             }
         }
 
@@ -168,13 +407,14 @@ namespace ShiJing.ViewModels.Videos
             {
                 // 扫描读取文件基本信息、ffprobe 时长与缩略图路径；图片解码由卡片按需在后台完成。
                 var items = await _videoFileService.ScanFolderAsync(dialog.FolderName);
-                Videos.Clear();
-                foreach (var item in items)
-                    Videos.Add(item);
 
-                ApplySort();
-                TotalCount = Videos.Count;
-                AppLogger.Info($"已加载 {Videos.Count} 个视频：{dialog.FolderName}");
+                _allVideos.Clear();
+                _allVideos.AddRange(items);
+
+                // 打开文件夹时也重新读取分类与分配关系，确保使用数据库中的最新定义。
+                LoadCategories();
+                TotalCount = _allVideos.Count;
+                AppLogger.Info($"已加载 {_allVideos.Count} 个视频：{dialog.FolderName}");
             }
             catch (Exception ex)
             {
@@ -182,6 +422,39 @@ namespace ShiJing.ViewModels.Videos
                 MessageBox.Show($"加载视频失败：{ex.Message}", "拾镜", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
+
+        private void OnToggleCategory(CategoryAssignmentRequest? request)
+        {
+            if (request?.Video is not { } video || request.Category is not { } category)
+                return;
+
+            if (!_categoryMap.TryGetValue(category.Id, out var liveCategory))
+            {
+                LoadCategories();
+                return;
+            }
+
+            if (video.HasCategory(category.Id) == request.Assigned)
+                return;
+
+            try
+            {
+                _categoryService.SetVideoCategory(video.FilePath, category.Id, request.Assigned);
+                if (request.Assigned)
+                    video.AddCategory(liveCategory);
+                else
+                    video.RemoveCategory(category.Id);
+
+                ApplyView();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("保存视频分类失败", ex);
+                MessageBox.Show($"保存分类失败：{ex.Message}", "拾镜", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private void OnCategoriesChanged(object? sender, EventArgs e) => LoadCategories();
 
         private void OnOpenItemFolder(VideoItem item)
         {
@@ -196,8 +469,9 @@ namespace ShiJing.ViewModels.Videos
             if (item is null)
                 return;
 
+            _allVideos.Remove(item);
             Videos.Remove(item);
-            TotalCount = Videos.Count;
+            TotalCount = _allVideos.Count;
         }
 
         private void OnPlayVideo(VideoItem item)

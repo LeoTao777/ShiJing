@@ -2,8 +2,10 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
+using ShiJing.Model.Categories;
 
 namespace ShiJing.Model.Video
 {
@@ -101,6 +103,105 @@ namespace ShiJing.Model.Video
         /// 标签，例如：旅行、风景。为空时卡片不显示标签行。
         /// </summary>
         public ObservableCollection<string> Tags { get; } = new();
+
+        /// <summary>
+        /// 已分配的分类。分类定义来自数据库，赋值时由外部传入对应实例。
+        /// </summary>
+        public ObservableCollection<VideoCategory> Categories { get; } = new();
+
+        /// <summary>
+        /// 卡片右下角显示的分类摘要：显示主要分类的完整路径（层级过深时中间省略）。
+        /// 分配了多个分类时在末尾追加「+N」，完整内容见 <see cref="CategoryDetails"/>。
+        /// </summary>
+        public string CategorySummary
+        {
+            get
+            {
+                var ordered = OrderCategories(Categories).ToList();
+                if (ordered.Count == 0)
+                    return "未分类";
+
+                var primary = ordered[0].CompactPath;
+                return ordered.Count == 1 ? primary : $"{primary} +{ordered.Count - 1}";
+            }
+        }
+
+        /// <summary>
+        /// 卡片分类胶囊的悬浮提示：显示全部已分配分类的紧凑路径，每行一个。
+        /// </summary>
+        public string CategoryDetails => Categories.Count == 0
+            ? "未分类"
+            : string.Join("\n", OrderCategories(Categories).Select(category => category.CompactPath));
+
+        /// <summary>
+        /// 是否已分配至少一个分类。
+        /// </summary>
+        public bool HasCategories => Categories.Count > 0;
+
+        /// <summary>
+        /// 替换已分配的分类并刷新卡片摘要。
+        /// </summary>
+        public void SetCategories(IEnumerable<VideoCategory> categories)
+        {
+            Categories.Clear();
+            foreach (var category in OrderCategories(categories
+                         .GroupBy(category => category.Id)
+                         .Select(group => group.First())))
+            {
+                Categories.Add(category);
+            }
+
+            NotifyCategoriesChanged();
+        }
+
+        /// <summary>
+        /// 按分类树的前序顺序排列多个分类：直接用 SortPath，缺失时回退到层级 + 排序号。
+        /// </summary>
+        private static IEnumerable<VideoCategory> OrderCategories(IEnumerable<VideoCategory> categories) =>
+            categories
+                .OrderBy(category => string.IsNullOrEmpty(category.SortPath) ? "~" : category.SortPath,
+                    StringComparer.Ordinal)
+                .ThenBy(category => category.Level)
+                .ThenBy(category => category.SortOrder)
+                .ThenBy(category => category.Name, StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 追加一个分类（已存在时忽略）。
+        /// </summary>
+        public void AddCategory(VideoCategory category)
+        {
+            if (category is null || Categories.Any(item => item.Id == category.Id))
+                return;
+
+            Categories.Add(category);
+            NotifyCategoriesChanged();
+        }
+
+        /// <summary>
+        /// 移除指定主键的分类。
+        /// </summary>
+        public void RemoveCategory(long categoryId)
+        {
+            var existing = Categories.FirstOrDefault(item => item.Id == categoryId);
+            if (existing is null)
+                return;
+
+            Categories.Remove(existing);
+            NotifyCategoriesChanged();
+        }
+
+        /// <summary>
+        /// 判断是否已分配到指定分类。
+        /// </summary>
+        public bool HasCategory(long categoryId) => Categories.Any(item => item.Id == categoryId);
+
+        private void NotifyCategoriesChanged()
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Categories)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CategorySummary)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CategoryDetails)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasCategories)));
+        }
 
         /// <summary>
         /// 卡片标题：文件名去掉扩展名。
