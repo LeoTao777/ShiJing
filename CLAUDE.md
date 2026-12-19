@@ -50,20 +50,25 @@ ShiJing/
 ├── CLAUDE.md                   # AI 编程助手指引
 ├── docs/                       # 开发文档
 │   ├── 01-日志系统开发文档.md   # 日志模块设计与开发说明
-│   └── 03-分类模块使用说明.md   # 分类模块、SQLite 表结构与交互说明
+│   ├── 02-视频卡片控件使用说明.md # 视频卡片、缩略图来源与选择
+│   ├── 03-分类模块使用说明.md   # 分类模块、SQLite 表结构与交互说明
+│   └── 04-截图与多缩略图方案.md # 屏幕框选截图（参考 STranslate）、多缩略图与全局快捷键方案
 ├── Model/
 │   ├── Categories/             # 分类模型、筛选选项、卡片分配请求
-│   ├── Settings/               # 设置模型
-│   └── Video/                  # 视频卡片模型 VideoItem
+│   ├── Settings/               # 设置模型（含 HotkeyGesture 快捷键组合）
+│   └── Video/                  # 视频卡片模型 VideoItem、截图模型 VideoSnapshot
 ├── Services/
 │   ├── Categories/             # 分类 SQLite 仓储与 CategoryService 单例
+│   ├── Hotkeys/                # 全局快捷键监听（Win32 RegisterHotKey）
+│   ├── Snapshots/              # 屏幕框选截图（ScreenGrab）、截图仓储与 SnapshotService 单例
+│   ├── Thumbnails/             # 缩略图绑定（SQLite）与 Windows 系统缩略图读取
 │   ├── FFprobeService.cs       # 调用 ffprobe 读取视频时长
-│   └── VideoFileService.cs     # 扫描文件夹、加载缩略图
+│   └── VideoFileService.cs     # 扫描文件夹、解析缩略图路径
 ├── ViewModels/
 │   ├── Categorys/              # 分类页 ViewModel
 │   ├── Settings/               # 设置页 ViewModel
-│   └── Videos/                 # 视频页 ViewModel（筛选 / 排序 / 分配分类）
-├── Views/                      # 主窗口、视频卡片、各子页面
+│   └── Videos/                 # 视频页 ViewModel（筛选 / 排序 / 分配分类）与截图独立窗口 ViewModel
+├── Views/                      # 主窗口、视频卡片、各子页面、截图独立窗口（Windows/VideoSnapshotsWindow）
 ├── Utils/
 │   ├── Converters/             # 分类颜色等值转换器
 │   ├── Logger/                 # Serilog 封装（AppLogger / LogConfig）
@@ -73,7 +78,7 @@ ShiJing/
 └── LICENSE
 ```
 
-当前进度：脚手架、视频文件夹扫描与树形分类模块已落地。分类支持任意层级（一级 / 二级 / 三级……），分类定义与视频分类关系保存在本地 SQLite 数据库；视频页支持按分类筛选 / 排序，卡片右下角可分配分类。其余业务功能（视频播放器、帧截图等）尚未开发。
+当前进度：脚手架、视频文件夹扫描、树形分类模块与卡片缩略图已落地。分类支持任意层级（一级 / 二级 / 三级……），分类定义与视频分类关系保存在本地 SQLite 数据库；视频页支持按分类筛选 / 排序，卡片右下角可分配分类。卡片缩略图按「用户绑定关键截图 → 配套封面图 → Windows 系统缩略图」依次回退，「更多」菜单可自选 / 恢复缩略图。截图功能已落地（参考 STranslate，底层用 ScreenGrab 包）：设置页可配置全局截图快捷键（默认 `Ctrl+Alt+S`）与框选辅助线，按下快捷键后框选屏幕区域保存为视频截图（SQLite `VideoSnapshots` 表）；卡片左上角「N 张」角标（或菜单「查看截图...」）直接打开独立的截图窗口（`VideoSnapshotsWindow`），可大图查看、设为缩略图 / 删除。其余业务功能（视频播放器、逐帧浏览等）尚未开发。
 
 ## 开发约定
 
@@ -119,14 +124,27 @@ _log.Error("处理失败", ex);
 - **事件**：`CategoriesChanged`（分类定义变更）与 `VideoCategoriesChanged`（视频分配变更），分别驱动视频页筛选框与分类页数量刷新。
 - **界面**：分类页支持任意层级的新增 / 编辑 / 移动父分类 / 删除；视频页的分类筛选以树形浮层展示，选中节点即按该分类过滤；卡片右下角分类胶囊打开树形浮层，可多选分配。
 
+## 缩略图模块
+
+视频卡片缩略图的来源、控件用法与菜单行为详见 [`docs/02-视频卡片控件使用说明.md`](docs/02-视频卡片控件使用说明.md)。
+
+要点：
+
+- **优先级**：`ThumbnailSource` → `Video.Thumbnail` → `ThumbnailPath` / `Video.ThumbnailPath`（用户绑定截图 → 配套封面图）→ Windows 系统缩略图。
+- **用户绑定**：卡片「更多」菜单的「选择缩略图...」写入 `%LOCALAPPDATA%\ShiJing\shijing.db` 的 `VideoThumbnails` 表（`VideoPath` 主键、路径忽略大小写）；「恢复默认缩略图」删除绑定，回退到配套封面图 / 系统缩略图。
+- **入口**：`VideoThumbnailService.Instance`；`GetThumbnailPath()` / `GetAssignments()` 每次都查询数据库，`ThumbnailChanged` 事件通知绑定变更。
+- **系统缩略图**：`ShellThumbnailService` 通过 `IShellItemImageFactory` 在后台线程读取资源管理器展示的缩略图；先请求 `SIIGBF_THUMBNAILONLY`，失败后回退普通请求并与文件图标做像素比对，避免把通用图标当成缩略图。
+- **加载时机**：`VideoFileService.ScanFolderAsync` 批量套用绑定路径；`LoadAsync` 在未指定路径时优先使用绑定。图片解码与系统缩略图均在后台线程完成并 `Freeze()`。
+
 ## 待开发功能（基于项目定位）
 
 - [x] 视频导入与本地库管理（文件夹扫描）
 - [x] 分类定义、筛选与排序（SQLite 持久化）
+- [x] 卡片缩略图（用户选择关键截图 / 配套封面图 / Windows 系统缩略图回退）
 - [ ] 视频播放与逐帧浏览
-- [ ] 一键帧截图（快照）
-- [ ] 截图本地保存与目录组织
-- [ ] 截图与来源视频的关联记录
+- [x] 一键帧截图（全局快捷键屏幕框选截图，多张截图入库）
+- [x] 截图本地保存与目录组织（`snapshots\<视频名>_<路径Hash>`）
+- [x] 截图与来源视频的关联记录（`VideoSnapshots` 表 + 多缩略图列表）
 
 ## Git 协作
 

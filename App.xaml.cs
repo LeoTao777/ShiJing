@@ -3,6 +3,9 @@ using ShiJing.Utils.Settings;
 using System.Windows;
 using Serilog;
 using ShiJing.Services.Categories;
+using ShiJing.Services.Hotkeys;
+using ShiJing.Services.Snapshots;
+using ShiJing.Services.Thumbnails;
 namespace ShiJing
 {
     /// <summary>
@@ -35,6 +38,31 @@ namespace ShiJing
                     MessageBoxImage.Warning);
             }
 
+            // 用户为视频选择的关键截图绑定关系，与分类数据共用同一个数据库文件。
+            try
+            {
+                VideoThumbnailService.Instance.Initialize();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("初始化缩略图绑定数据失败", ex);
+            }
+
+            // 视频截图（多张）：建表并注册设置中的全局截图快捷键。
+            try
+            {
+                SnapshotService.Instance.Initialize();
+                if (!SnapshotService.Instance.TryApplyHotkey(settings.SnapShot.CaptureHotkey, out var hotkeyError)
+                    && !string.IsNullOrWhiteSpace(hotkeyError))
+                {
+                    AppLogger.Warning($"注册截图快捷键失败：{hotkeyError}");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("初始化截图数据失败", ex);
+            }
+
             AppLogger.Info("应用启动");
 
             base.OnStartup(e);
@@ -42,6 +70,8 @@ namespace ShiJing
 
         protected override void OnExit(ExitEventArgs e)
         {
+            // 注销全局快捷键并释放监听窗口
+            GlobalHotkeyService.Instance.Shutdown();
             AppLogger.Info("应用退出");
 
             // 刷新并关闭异步日志管道

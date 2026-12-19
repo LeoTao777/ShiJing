@@ -5,6 +5,8 @@ using ShiJing.Model.Categories;
 using ShiJing.Model.Video;
 using ShiJing.Services;
 using ShiJing.Services.Categories;
+using ShiJing.Services.Hotkeys;
+using ShiJing.Services.Snapshots;
 using ShiJing.Utils.Logger;
 using ShiJing.Views.Controls.SegmentedControl;
 using System;
@@ -52,9 +54,13 @@ namespace ShiJing.ViewModels.Videos
             RemoveVideoCommand = new DelegateCommand<VideoItem>(OnRemoveVideo);
             PlayVideoCommand = new DelegateCommand<VideoItem>(OnPlayVideo);
             ToggleCategoryCommand = new DelegateCommand<CategoryAssignmentRequest>(OnToggleCategory);
+            SelectVideoCommand = new DelegateCommand<VideoItem>(OnSelectVideo);
 
             // 分类页新增 / 修改 / 删除分类后，这里同步筛选下拉框与卡片分类。
             _categoryService.CategoriesChanged += OnCategoriesChanged;
+
+            // 全局截图快捷键（GlobalHotkeyService）：按下时抓当前选中视频的一帧并设为缩略图。
+            GlobalHotkeyService.Instance.HotkeyPressed += OnCaptureHotkeyPressed;
 
             // 每次进入应用时从数据库读取分类（不依赖进程内缓存）。
             LoadCategories();
@@ -165,6 +171,99 @@ namespace ShiJing.ViewModels.Videos
 
         /// <summary>卡片右下角分类浮层：分配 / 取消分配分类。</summary>
         public DelegateCommand<CategoryAssignmentRequest> ToggleCategoryCommand { get; }
+
+        /// <summary>单击视频卡片：设为当前选中（截图快捷键作用于选中的视频）。</summary>
+        public DelegateCommand<VideoItem> SelectVideoCommand { get; }
+
+        private VideoItem? _selectedVideo;
+
+        /// <summary>当前选中的视频卡片；未选中时为 null。</summary>
+        public VideoItem? SelectedVideo
+        {
+            get => _selectedVideo;
+            private set => SetProperty(ref _selectedVideo, value);
+        }
+
+        private void OnSelectVideo(VideoItem? video)
+        {
+            if (video is null || ReferenceEquals(SelectedVideo, video))
+                return;
+
+            if (SelectedVideo is { } previous)
+                previous.IsSelected = false;
+
+            video.IsSelected = true;
+            SelectedVideo = video;
+        }
+
+        /// <summary>
+        /// 全局截图快捷键触发：弹出屏幕框选截图，保存为选中视频的截图并绑定为缩略图。
+        /// </summary>
+        private async void OnCaptureHotkeyPressed(object? sender, EventArgs e)
+        {
+            var video = SelectedVideo ?? (Videos.Count == 1 ? Videos[0] : null);
+            if (video is null)
+            {
+                AppLogger.Warning("按下截图快捷键，但没有选中的视频卡片");
+                ShowNotice("请先在视频页选中一个视频卡片，再按截图快捷键框选画面。");
+                return;
+            }
+
+            await CaptureAndBindAsync(video);
+        }
+
+        private bool _isCapturing;
+
+        /// <summary>屏幕框选截图 → 入截图库 → 设为缩略图，成功后同步刷新卡片显示。</summary>
+        private async Task CaptureAndBindAsync(VideoItem video)
+        {
+            if (_isCapturing)
+                return;
+
+            _isCapturing = true;
+            try
+            {
+                AppLogger.Info($"开始屏幕截图：{video.FilePath}");
+
+                var snapshot = await SnapshotService.Instance.CaptureScreenAsync(video.FilePath);
+                if (snapshot is null)
+                {
+                    AppLogger.Info("已取消屏幕截图");
+                    return;
+                }
+
+                SnapshotService.Instance.BindSnapshot(snapshot);
+
+                // 修改 VideoItem 的属性，卡片订阅了 PropertyChanged 后会自动刷新封面与角标。
+                video.Thumbnail = null;
+                video.ThumbnailPath = snapshot.FilePath;
+                video.SnapshotCount = SnapshotService.Instance.GetSnapshotCount(video.FilePath);
+
+                AppLogger.Info($"截图已保存并设为缩略图：{snapshot.FilePath}");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error($"屏幕截图失败：{video.FilePath}", ex);
+                ShowNotice($"截图失败：{ex.Message}");
+            }
+            finally
+            {
+                _isCapturing = false;
+            }
+        }
+
+        /// <summary>应用不在前台时不弹窗打断，只记日志。</summary>
+        private static void ShowNotice(string message)
+        {
+            var owner = Application.Current?.MainWindow;
+            if (owner is not null && !owner.IsActive)
+                return;
+
+            if (owner is null)
+                MessageBox.Show(message, "拾镜", MessageBoxButton.OK, MessageBoxImage.Information);
+            else
+                MessageBox.Show(owner, message, "拾镜", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
 
         private void OnSearch(string query)
         {
@@ -411,6 +510,12 @@ namespace ShiJing.ViewModels.Videos
                 _allVideos.Clear();
                 _allVideos.AddRange(items);
 
+                if (SelectedVideo is { } previousSelection)
+                {
+                    previousSelection.IsSelected = false;
+                    SelectedVideo = null;
+                }
+
                 // 打开文件夹时也重新读取分类与分配关系，确保使用数据库中的最新定义。
                 LoadCategories();
                 TotalCount = _allVideos.Count;
@@ -468,6 +573,12 @@ namespace ShiJing.ViewModels.Videos
         {
             if (item is null)
                 return;
+
+            if (ReferenceEquals(SelectedVideo, item))
+            {
+                item.IsSelected = false;
+                SelectedVideo = null;
+            }
 
             _allVideos.Remove(item);
             Videos.Remove(item);

@@ -12,10 +12,13 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using Microsoft.Win32;
 using ShiJing.Model.Categories;
 using ShiJing.Model.Video;
 using ShiJing.Services;
+using ShiJing.Services.Thumbnails;
 using ShiJing.Utils.Logger;
+using ShiJing.Views.Windows;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
@@ -38,6 +41,15 @@ namespace ShiJing.Views.Controls
         private int _loadVersion;
         private int _thumbnailVersion;
         private INotifyCollectionChanged? _categoryOptionsSource;
+        private VideoItem? _observedVideo;
+        private VideoSnapshotsWindow? _snapshotWindow;
+
+        // 缩略图解码结果缓存：RefreshThumbnail 会在多种输入变化时重复调用，
+        // 缓存按来源路径命中，避免反复解码图片或反复向系统索取同一张缩略图。
+        private string? _decodedThumbnailPath;
+        private ImageSource? _decodedThumbnail;
+        private string? _shellThumbnailFilePath;
+        private ImageSource? _shellThumbnail;
 
         /// <summary>分类分配浮层的数据源：分类定义 + 当前视频是否已分配。</summary>
         public ObservableCollection<CategoryPickOption> CategoryPickOptions { get; } = new();
@@ -214,6 +226,17 @@ namespace ShiJing.Views.Controls
             DependencyProperty.Register(nameof(OpenVideoCommand), typeof(ICommand), typeof(VideoCardControl),
                 new PropertyMetadata(null));
 
+        /// <summary>单击卡片命令（选中视频，截图快捷键作用于选中的卡片）；参数为 VideoItem。</summary>
+        public ICommand? SelectCommand
+        {
+            get => (ICommand?)GetValue(SelectCommandProperty);
+            set => SetValue(SelectCommandProperty, value);
+        }
+
+        public static readonly DependencyProperty SelectCommandProperty =
+            DependencyProperty.Register(nameof(SelectCommand), typeof(ICommand), typeof(VideoCardControl),
+                new PropertyMetadata(null));
+
         /// <summary>
         /// 可分配的全部分类（来自视频页 ViewModel 的 Categories 集合）。
         /// 集合变化时卡片会自动刷新分类浮层。
@@ -301,9 +324,37 @@ namespace ShiJing.Views.Controls
         {
             AttachCategoryOptions(CategoryOptions);
             RefreshCategoryOptions();
+            ObserveVideo(DisplayVideo);
         }
 
-        private void VideoCard_Unloaded(object sender, RoutedEventArgs e) => DetachCategoryOptions();
+        private void VideoCard_Unloaded(object sender, RoutedEventArgs e)
+        {
+            DetachCategoryOptions();
+            ObserveVideo(null);
+        }
+
+        /// <summary>
+        /// 订阅当前展示的 VideoItem 的属性变更：外部（如全局截图快捷键）修改缩略图路径时自动刷新封面。
+        /// </summary>
+        private void ObserveVideo(VideoItem? video)
+        {
+            if (ReferenceEquals(_observedVideo, video))
+                return;
+
+            if (_observedVideo is not null)
+                _observedVideo.PropertyChanged -= OnObservedVideoPropertyChanged;
+
+            _observedVideo = video;
+
+            if (_observedVideo is not null)
+                _observedVideo.PropertyChanged += OnObservedVideoPropertyChanged;
+        }
+
+        private void OnObservedVideoPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(VideoItem.Thumbnail) or nameof(VideoItem.ThumbnailPath))
+                RefreshThumbnail();
+        }
 
         private void AttachCategoryOptions(object? value)
         {
@@ -337,8 +388,12 @@ namespace ShiJing.Views.Controls
             RefreshThumbnail();
         }
 
-        private void RefreshDisplayVideo() =>
-            SetCurrentValue(DisplayVideoProperty, Video ?? _loadedVideo);
+        private void RefreshDisplayVideo()
+        {
+            var display = Video ?? _loadedVideo;
+            SetCurrentValue(DisplayVideoProperty, display);
+            ObserveVideo(display);
+        }
 
         private void RefreshTags()
         {
@@ -502,14 +557,41 @@ namespace ShiJing.Views.Controls
                 return;
             }
 
-            // 3) 本地图片路径：后台解码，版本号避免快速切换时旧图覆盖新图
+            // 3) 本地图片路径（用户绑定的关键截图 / 配套封面）：后台解码，版本号避免快速切换时旧图覆盖新图
             var path = ThumbnailPath;
             if (string.IsNullOrWhiteSpace(path))
                 path = video?.ThumbnailPath;
 
-            SetCurrentValue(DisplayThumbnailProperty, null);
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (string.Equals(path, _decodedThumbnailPath, StringComparison.OrdinalIgnoreCase)
+                    && _decodedThumbnail is not null)
+                {
+                    SetCurrentValue(DisplayThumbnailProperty, _decodedThumbnail);
+                    return;
+                }
+
+                SetCurrentValue(DisplayThumbnailProperty, null);
                 _ = LoadThumbnailAsync(path!, version);
+                return;
+            }
+
+            // 4) 没有任何图片时使用 Windows 资源管理器展示的系统缩略图，与文件夹里的效果一致。
+            if (video is not null && !string.IsNullOrWhiteSpace(video.FilePath))
+            {
+                if (string.Equals(video.FilePath, _shellThumbnailFilePath, StringComparison.OrdinalIgnoreCase)
+                    && _shellThumbnail is not null)
+                {
+                    SetCurrentValue(DisplayThumbnailProperty, _shellThumbnail);
+                    return;
+                }
+
+                SetCurrentValue(DisplayThumbnailProperty, null);
+                _ = LoadShellThumbnailAsync(video.FilePath, version);
+                return;
+            }
+
+            SetCurrentValue(DisplayThumbnailProperty, null);
         }
 
         private async Task LoadThumbnailAsync(string path, int version)
@@ -517,6 +599,12 @@ namespace ShiJing.Views.Controls
             try
             {
                 var image = await VideoFileService.LoadThumbnailAsync(path, ThumbnailDecodeWidth).ConfigureAwait(true);
+                if (image is not null)
+                {
+                    _decodedThumbnailPath = path;
+                    _decodedThumbnail = image;
+                }
+
                 if (version != _thumbnailVersion)
                     return;
                 SetCurrentValue(DisplayThumbnailProperty, image);
@@ -524,6 +612,27 @@ namespace ShiJing.Views.Controls
             catch (Exception ex)
             {
                 AppLogger.Warning($"缩略图加载失败：{path}，{ex.Message}");
+            }
+        }
+
+        private async Task LoadShellThumbnailAsync(string videoPath, int version)
+        {
+            try
+            {
+                var image = await ShellThumbnailService
+                    .LoadAsync(videoPath)
+                    .ConfigureAwait(true);
+
+                _shellThumbnailFilePath = videoPath;
+                _shellThumbnail = image;
+
+                if (version != _thumbnailVersion)
+                    return;
+                SetCurrentValue(DisplayThumbnailProperty, image);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warning($"系统缩略图加载失败：{videoPath}，{ex.Message}");
             }
         }
 
@@ -552,17 +661,140 @@ namespace ShiJing.Views.Controls
 
         private void MoreButton_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button button && button.ContextMenu is ContextMenu menu)
+            if (sender is not Button button || button.ContextMenu is not ContextMenu menu)
+                return;
+
+            // 只有存在用户绑定截图时才允许“恢复默认缩略图”。
+            if (ThumbnailResetMenuItem is not null && DisplayVideo is { } video)
             {
-                menu.PlacementTarget = button;
-                menu.IsOpen = true;
+                try
+                {
+                    ThumbnailResetMenuItem.IsEnabled =
+                        !string.IsNullOrWhiteSpace(VideoThumbnailService.Instance.GetThumbnailPath(video.FilePath));
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warning($"读取缩略图绑定失败：{video.FilePath}，{ex.Message}");
+                    ThumbnailResetMenuItem.IsEnabled = false;
+                }
+            }
+
+            menu.PlacementTarget = button;
+            menu.IsOpen = true;
+        }
+
+        /// <summary>菜单「选择缩略图」：把用户选择的关键截图绑定为视频缩略图。</summary>
+        private void ChooseThumbnailMenuItem_Click(object sender, RoutedEventArgs e)
+        {
+            if (DisplayVideo is not { } video)
+                return;
+
+            var dialog = new OpenFileDialog
+            {
+                Title = "选择视频缩略图",
+                Filter = "图片文件|*.jpg;*.jpeg;*.png;*.bmp;*.gif|所有文件|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+            };
+
+            var owner = Window.GetWindow(this);
+            var result = owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+            if (result != true)
+                return;
+
+            try
+            {
+                VideoThumbnailService.Instance.BindThumbnail(video.FilePath, dialog.FileName);
+                ApplyThumbnail(video, dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("设置视频缩略图失败", ex);
+                MessageBox.Show(
+                    $"设置缩略图失败：{ex.Message}",
+                    "拾镜",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
             }
         }
 
-        private void Thumbnail_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+        /// <summary>菜单「恢复默认缩略图」：取消绑定，恢复配套封面图 / 系统缩略图。</summary>
+        private void ResetThumbnailMenuItem_Click(object sender, RoutedEventArgs e)
         {
+            if (DisplayVideo is not { } video)
+                return;
+
+            try
+            {
+                VideoThumbnailService.Instance.ClearThumbnail(video.FilePath);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("清除视频缩略图绑定失败", ex);
+                MessageBox.Show(
+                    $"恢复默认缩略图失败：{ex.Message}",
+                    "拾镜",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            ApplyThumbnail(video, FileService.FindThumbnailPath(video));
+        }
+
+        /// <summary>更新数据项的缩略图路径并重新加载（没有路径时自动回退到系统缩略图）。</summary>
+        private void ApplyThumbnail(VideoItem video, string? thumbnailPath)
+        {
+            video.Thumbnail = null;
+            video.ThumbnailPath = thumbnailPath;
+            RefreshThumbnail();
+        }
+
+        /// <summary>
+        /// 单击卡片：选中视频（截图快捷键作用于选中的卡片）；双击：打开视频。
+        /// </summary>
+        private void Card_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (DisplayVideo is not { } video)
+                return;
+
+            if (SelectCommand?.CanExecute(video) == true)
+                SelectCommand.Execute(video);
+
             if (e.ClickCount == 2)
-                OpenVideo(DisplayVideo);
+            {
+                OpenVideo(video);
+                e.Handled = true;
+            }
+        }
+
+        // ==================== 截图独立窗口 ====================
+
+        /// <summary>点击缩略图左上角「N 张」角标：直接打开独立截图窗口。</summary>
+        private void SnapshotButton_Click(object sender, RoutedEventArgs e) => OpenSnapshotsWindow();
+
+        /// <summary>菜单「查看截图...」：打开独立的截图查看 / 管理窗口。</summary>
+        private void ViewSnapshotsMenuItem_Click(object sender, RoutedEventArgs e) => OpenSnapshotsWindow();
+
+        private void OpenSnapshotsWindow()
+        {
+            if (DisplayVideo is not { } video)
+                return;
+
+            if (_snapshotWindow is { IsLoaded: true } existing)
+            {
+                existing.Activate();
+                return;
+            }
+
+            var window = new VideoSnapshotsWindow(video);
+            var owner = Window.GetWindow(this);
+            if (owner is not null)
+                window.Owner = owner;
+
+            window.Closed += (_, _) => _snapshotWindow = null;
+            _snapshotWindow = window;
+            window.Show();
         }
 
         private void OpenVideoMenuItem_Click(object sender, RoutedEventArgs e) => OpenVideo(DisplayVideo);

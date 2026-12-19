@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ShiJing.Model.Video;
+using ShiJing.Services.Snapshots;
+using ShiJing.Services.Thumbnails;
 using ShiJing.Utils.Logger;
 
 namespace ShiJing.Services
@@ -14,8 +16,10 @@ namespace ShiJing.Services
     /// <summary>
     /// 视频文件服务：扫描文件夹、读取视频基本信息与时长、在后台线程加载 / 解码缩略图。
     /// 时长通过随应用分发的 ffprobe.exe 读取（见 FFprobeService）；未部署或读取失败时保持 --:--。
-    /// 缩略图来自本地图片（帧截图或配套封面）；从视频流抓帧需要额外接入 FFmpeg / MediaFoundation，
-    /// 抓取后把图片路径写入 VideoItem.ThumbnailPath 即可，本服务的其余部分无需改动。
+    /// 缩略图解析顺序：用户绑定的关键截图（VideoThumbnailService）→ 配套封面图（FindThumbnailPath）；
+    /// 两者都没有时 VideoCardControl 会回退到 Windows 资源管理器生成的系统缩略图。
+    /// 从视频流抓帧需要额外接入 FFmpeg / MediaFoundation，抓取后把图片路径写入
+    /// VideoItem.ThumbnailPath 或绑定到 VideoThumbnailService 即可，本服务的其余部分无需改动。
     /// </summary>
     public class VideoFileService
     {
@@ -84,6 +88,12 @@ namespace ShiJing.Services
                 return (IReadOnlyList<VideoItem>)result;
             }, cancellationToken).ConfigureAwait(false);
 
+            // 用户选择的关键截图优先于扫描时找到的配套封面图。
+            ApplyBoundThumbnails(items);
+
+            // 截图数量（卡片角标 / 多缩略图列表入口）。
+            ApplySnapshotCounts(items);
+
             // 时长读取放在文件枚举之后：限流并发调用 ffprobe，单个文件失败不影响其它项。
             await FillDurationsAsync(items, cancellationToken).ConfigureAwait(false);
 
@@ -145,9 +155,12 @@ namespace ShiJing.Services
                 .ReadDurationAsync(filePath, cancellationToken)
                 .ConfigureAwait(false);
 
-            var path = string.IsNullOrWhiteSpace(thumbnailPath)
-                ? FindThumbnailPath(item)
-                : thumbnailPath;
+            var path = thumbnailPath;
+            if (string.IsNullOrWhiteSpace(path))
+                path = ResolveBoundThumbnailPath(filePath);
+            if (string.IsNullOrWhiteSpace(path))
+                path = FindThumbnailPath(item);
+
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 return item;
 
@@ -195,7 +208,75 @@ namespace ShiJing.Services
         }
 
         /// <summary>
-        /// 缩略图查找顺序：ThumbnailDirectory → 视频同目录 → 同目录 thumbnails 子目录，
+        /// 把用户绑定的缩略图套用到扫描结果上（已绑定的路径覆盖配套封面图）。
+        /// 数据库异常时只记录日志，不影响文件夹扫描。
+        /// </summary>
+        private static void ApplyBoundThumbnails(IReadOnlyList<VideoItem> items)
+        {
+            if (items.Count == 0)
+                return;
+
+            try
+            {
+                var bound = VideoThumbnailService.Instance.GetAssignments(
+                    items.Select(item => item.FilePath));
+
+                foreach (var item in items)
+                {
+                    if (bound.TryGetValue(item.FilePath, out var path) && !string.IsNullOrWhiteSpace(path))
+                        item.ThumbnailPath = path;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warning($"读取视频缩略图绑定失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 批量读取每个视频的截图数量并填到 <see cref="VideoItem.SnapshotCount" />。
+        /// 数据库异常时只记录日志，不影响文件夹扫描。
+        /// </summary>
+        private static void ApplySnapshotCounts(IReadOnlyList<VideoItem> items)
+        {
+            if (items.Count == 0)
+                return;
+
+            try
+            {
+                var counts = SnapshotService.Instance.GetSnapshotCounts(
+                    items.Select(item => item.FilePath));
+
+                foreach (var item in items)
+                {
+                    if (counts.TryGetValue(item.FilePath, out var count))
+                        item.SnapshotCount = count;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warning($"读取视频截图数量失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 读取用户为视频绑定的缩略图路径；未绑定或数据库不可用时返回 null。
+        /// </summary>
+        private static string? ResolveBoundThumbnailPath(string videoPath)
+        {
+            try
+            {
+                return VideoThumbnailService.Instance.GetThumbnailPath(videoPath);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warning($"读取视频缩略图绑定失败：{videoPath}，{ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 配套封面图查找顺序：ThumbnailDirectory → 视频同目录 → 同目录 thumbnails 子目录，
         /// 文件名与视频同名（不含扩展名）。
         /// </summary>
         public string? FindThumbnailPath(VideoItem item)

@@ -24,6 +24,8 @@ namespace ShiJing.Model.Video
         private TimeSpan? _duration;
         private ImageSource? _thumbnail;
         private string? _thumbnailPath;
+        private bool _isSelected;
+        private int _snapshotCount;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -98,6 +100,30 @@ namespace ShiJing.Model.Video
             get => _thumbnailPath;
             set => SetProperty(ref _thumbnailPath, value);
         }
+
+        /// <summary>
+        /// 当前是否在视频页中被选中（截图快捷键作用于选中的视频卡片）。
+        /// </summary>
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        /// <summary>
+        /// 该视频已保存的截图数量（数据来自 VideoSnapshots 表）。
+        /// </summary>
+        public int SnapshotCount
+        {
+            get => _snapshotCount;
+            set => SetProperty(ref _snapshotCount, value, alsoNotify: new[] { nameof(SnapshotCountText), nameof(HasSnapshots) });
+        }
+
+        /// <summary>是否存在已保存的截图。</summary>
+        public bool HasSnapshots => SnapshotCount > 0;
+
+        /// <summary>卡片截图角标文本。</summary>
+        public string SnapshotCountText => $"{SnapshotCount} 张";
 
         /// <summary>
         /// 标签，例如：旅行、风景。为空时卡片不显示标签行。

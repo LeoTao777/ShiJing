@@ -53,6 +53,34 @@
             </Setter>
         </Style>
 
+        <!--  左上角截图数量角标：胶囊样式，点击直接打开独立截图窗口  -->
+        <Style x:Key="VideoCardSnapshotButtonStyle" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource VideoCardTagForeground}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="Bd"
+                            Padding="8,3"
+                            Background="#F8FAFC"
+                            BorderBrush="#E2E8F0"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EAF1FF" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#BFDBFE" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!--  右下角分类按钮：胶囊样式，打开分类分配浮层  -->
         <Style x:Key="VideoCardCategoryButtonStyle" TargetType="ToggleButton">
             <Setter Property="Cursor" Value="Hand" />
@@ -119,7 +147,8 @@
         BorderBrush="{Binding CardBorderBrush, RelativeSource={RelativeSource AncestorType=UserControl}}"
         BorderThickness="1"
         ClipToBounds="True"
-        CornerRadius="12">
+        CornerRadius="12"
+        MouseLeftButtonDown="Card_MouseLeftButtonDown">
         <Border.Effect>
             <DropShadowEffect
                 BlurRadius="10"
@@ -139,8 +168,7 @@
                 Grid.Row="0"
                 Height="{Binding ThumbnailHeight, RelativeSource={RelativeSource AncestorType=UserControl}}"
                 Margin="8,8,8,0"
-                ClipToBounds="True"
-                MouseLeftButtonDown="Thumbnail_MouseDoubleClick">
+                ClipToBounds="True">
                 <Border ClipToBounds="True" CornerRadius="7">
                     <Grid>
                         <Image
@@ -200,6 +228,27 @@
                         Foreground="White"
                         Text="{Binding DisplayVideo.DurationText, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                 </Border>
+
+                <!--  左上角截图数量角标：点击直接打开独立截图窗口  -->
+                <Button
+                    x:Name="SnapshotButton"
+                    Margin="8,8,0,0"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Click="SnapshotButton_Click"
+                    ToolTip="打开截图窗口（查看 / 设为缩略图）">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource VideoCardSnapshotButtonStyle}">
+                            <Setter Property="Visibility" Value="Visible" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding DisplayVideo.SnapshotCount, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="0">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <TextBlock Text="{Binding DisplayVideo.SnapshotCountText, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </Button>
             </Grid>
 
             <!--  ② 基本信息：标题 / 日期 / 大小 / 更多操作 / 标签  -->
@@ -279,6 +328,13 @@
                             <ContextMenu>
                                 <MenuItem Click="OpenVideoMenuItem_Click" Header="打开视频" />
                                 <MenuItem Click="OpenFolderMenuItem_Click" Header="打开文件位置" />
+                                <Separator />
+                                <MenuItem Click="ViewSnapshotsMenuItem_Click" Header="查看截图..." />
+                                <MenuItem Click="ChooseThumbnailMenuItem_Click" Header="选择缩略图..." />
+                                <MenuItem
+                                    x:Name="ThumbnailResetMenuItem"
+                                    Click="ResetThumbnailMenuItem_Click"
+                                    Header="恢复默认缩略图" />
                                 <Separator />
                                 <MenuItem Click="RemoveMenuItem_Click" Header="删除记录" />
                             </ContextMenu>
@@ -482,6 +538,15 @@
                     </Popup>
                 </Grid>
             </Grid>
+
+            <!--  选中高亮：当前截图快捷键作用的视频卡片  -->
+            <Border
+                Grid.RowSpan="2"
+                BorderBrush="#2563EB"
+                BorderThickness="2"
+                CornerRadius="12"
+                IsHitTestVisible="False"
+                Visibility="{Binding DisplayVideo.IsSelected, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource CardBoolToVisibility}}" />
         </Grid>
     </Border>
 

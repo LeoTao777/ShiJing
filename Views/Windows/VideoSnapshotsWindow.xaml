@@ -1,0 +1,207 @@
+<Window
+    x:Class="ShiJing.Views.Windows.VideoSnapshotsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:vm="clr-namespace:ShiJing.ViewModels.Videos"
+    Title="{Binding WindowTitle}"
+    Width="980"
+    Height="640"
+    MinWidth="720"
+    MinHeight="480"
+    Background="#F8FAFC"
+    WindowStartupLocation="CenterOwner"
+    d:DataContext="{d:DesignInstance Type=vm:VideoSnapshotsViewModel}"
+    mc:Ignorable="d">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <Style x:Key="FooterButtonStyle" TargetType="Button">
+            <Setter Property="MinWidth" Value="96" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+
+        <Style x:Key="SnapshotListItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,0,0,10" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!--  顶部：视频名 + 截图数量  -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock
+                    FontSize="16"
+                    FontWeight="SemiBold"
+                    Foreground="#1F2937"
+                    Text="{Binding WindowTitle}"
+                    TextTrimming="CharacterEllipsis" />
+                <TextBlock
+                    Margin="12,0,0,0"
+                    VerticalAlignment="Bottom"
+                    FontSize="12"
+                    Foreground="#94A3B8"
+                    Text="{Binding SummaryText}" />
+            </StackPanel>
+        </Grid>
+
+        <!--  中部：左侧截图列表 + 右侧大图预览  -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="230" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border
+                Grid.Column="0"
+                Margin="0,0,12,0"
+                Padding="8"
+                Background="White"
+                BorderBrush="#E5EAF1"
+                BorderThickness="1"
+                CornerRadius="10">
+                <ListBox
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ItemContainerStyle="{StaticResource SnapshotListItemStyle}"
+                    ItemsSource="{Binding Snapshots}"
+                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                    SelectedItem="{Binding SelectedSnapshot, Mode=TwoWay}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Height="112">
+                                <Border
+                                    Background="#EEF2F7"
+                                    ClipToBounds="True"
+                                    CornerRadius="8">
+                                    <Image
+                                        RenderOptions.BitmapScalingMode="HighQuality"
+                                        Source="{Binding Preview}"
+                                        Stretch="UniformToFill" />
+                                </Border>
+
+                                <!--  时间点 / 来源角标  -->
+                                <Border
+                                    Margin="0,0,6,6"
+                                    Padding="6,2"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Bottom"
+                                    Background="#CC111827"
+                                    CornerRadius="4"
+                                    IsHitTestVisible="False">
+                                    <TextBlock
+                                        FontSize="10"
+                                        Foreground="White"
+                                        Text="{Binding PositionText}" />
+                                </Border>
+
+                                <!--  当前缩略图标记  -->
+                                <Border
+                                    Margin="6"
+                                    Padding="6,2"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Background="#2563EB"
+                                    CornerRadius="4"
+                                    IsHitTestVisible="False"
+                                    Visibility="{Binding IsBound, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock
+                                        FontSize="10"
+                                        Foreground="White"
+                                        Text="当前缩略图" />
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+
+            <Border
+                Grid.Column="1"
+                Background="#0F172A"
+                ClipToBounds="True"
+                CornerRadius="10">
+                <Grid>
+                    <Image
+                        RenderOptions.BitmapScalingMode="HighQuality"
+                        Source="{Binding SelectedPreview}"
+                        Stretch="Uniform" />
+
+                    <!--  空状态 / 未选中提示  -->
+                    <TextBlock
+                        Margin="24"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        Foreground="#94A3B8"
+                        Text="{Binding EmptyHint}"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsEmpty}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!--  底部：选中的截图信息 + 操作按钮  -->
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock
+                Grid.Column="0"
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="#64748B"
+                Text="{Binding SelectedTitle}"
+                TextTrimming="CharacterEllipsis" />
+
+            <StackPanel
+                Grid.Column="1"
+                Orientation="Horizontal">
+                <Button
+                    Command="{Binding OpenLocationCommand}"
+                    Content="打开文件位置"
+                    Style="{StaticResource FooterButtonStyle}" />
+                <Button
+                    Click="DeleteButton_Click"
+                    Content="删除"
+                    IsEnabled="{Binding HasSelection}"
+                    Style="{StaticResource FooterButtonStyle}" />
+                <Button
+                    Command="{Binding SetThumbnailCommand}"
+                    Content="设为缩略图"
+                    Style="{StaticResource FooterButtonStyle}" />
+                <Button
+                    Click="CloseButton_Click"
+                    Content="关闭"
+                    Style="{StaticResource FooterButtonStyle}" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

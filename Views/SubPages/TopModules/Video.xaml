@@ -267,6 +267,7 @@
                                     OpenFolderCommand="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     OpenVideoCommand="{Binding DataContext.PlayVideoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     RemoveCommand="{Binding DataContext.RemoveVideoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    SelectCommand="{Binding DataContext.SelectVideoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     ThumbnailHeight="136"
                                     ToggleCategoryCommand="{Binding DataContext.ToggleCategoryCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     Video="{Binding}" />
